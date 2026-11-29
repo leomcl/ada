@@ -19,7 +19,7 @@ import (
 
 const (
 	tokenUsage = "usage: ada token <owner/repo> [--ttl 12h] [--jti <sandbox-name>]  (key from ADA_SIGNING_KEY)"
-	upUsage    = "usage: ada up [owner/repo] [--access rex|tty|headless] [--harness opencode|claude|agy|\"\"] [--image <image>] [--namespace <ns>] [--gateway <url>] [--runtime-class <name>] [--cpu 2] [--memory 4Gi] [--ephemeral-storage 10Gi] [--spot] [--ttl 12h] [--tailscale-authkey <key>] [--wait=true] [--no-connect]"
+	upUsage    = "usage: ada up [owner/repo] [--access rex|tty|headless] [--harness opencode|claude|agy|\"\"] [--image <image>] [--namespace <ns>] [--system-namespace <ns>] [--gateway <url>] [--runtime-class <name>] [--cpu 2] [--memory 4Gi] [--ephemeral-storage 10Gi] [--spot] [--ttl 12h] [--tailscale-authkey <key>] [--wait=true] [--no-connect]"
 	lsUsage    = "usage: ada ls [--namespace <ns>]"
 	downUsage  = "usage: ada down <name> [--namespace <ns>]"
 	sshUsage   = "usage: ada ssh <name> [--namespace <ns>] [-- command...]  (runs kubectl exec)"
@@ -97,6 +97,7 @@ func newUpFlags(cfg *sandbox.Config) (*flag.FlagSet, *upOptions) {
 	fs.StringVar(&cfg.Harness, "harness", cfg.Harness, "coding harness: opencode, claude, agy, or empty")
 	fs.StringVar(&cfg.Image, "image", cfg.Image, "sandbox container image")
 	fs.StringVar(&cfg.Namespace, "namespace", cfg.Namespace, "workload namespace")
+	fs.StringVar(&cfg.SystemNamespace, "system-namespace", cfg.SystemNamespace, "ada-gateway deployment namespace (empty to skip waking)")
 	fs.StringVar(&cfg.GatewayURL, "gateway", cfg.GatewayURL, "ada-gateway base URL")
 	fs.StringVar(&cfg.RuntimeClass, "runtime-class", cfg.RuntimeClass, "Kubernetes RuntimeClassName (empty for none)")
 	fs.StringVar(&cfg.CPU, "cpu", cfg.CPU, "container CPU request and limit")
@@ -130,9 +131,16 @@ func runUp(ctx context.Context, args []string) error {
 	if strings.TrimSpace(cfg.Repo) == "" {
 		return usageError{"ada up: repo is required via argument or ada.yaml\n" + upUsage}
 	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
 
 	client, err := sandbox.NewClient()
 	if err != nil {
+		return err
+	}
+
+	if err := client.EnsureGatewayRunning(ctx, cfg.SystemNamespace); err != nil {
 		return err
 	}
 
@@ -146,7 +154,7 @@ func runUp(ctx context.Context, args []string) error {
 		return nil
 	}
 
-	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	waitCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	readySandbox, err := client.WaitReady(waitCtx, sb.Namespace, sb.Name)
 	cancel()
 	if err != nil {

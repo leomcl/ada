@@ -554,6 +554,11 @@ cliproxy:
 providers:
   openai:
     upstreamURL: https://openrouter.ai/api
+scaleToZero:
+  enabled: true
+  idleTimeout: 15m
+  deploymentNamespace: custom-system
+  deploymentName: custom-gateway
 `
 	if err := os.WriteFile(validPath, []byte(validYAML), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
@@ -566,8 +571,19 @@ providers:
 	if got.ListenAddr != ":8080" || got.WorkloadsNamespace != "team-workloads" || !got.CLIProxy.Enabled || got.CLIProxy.BaseURL != DefaultCLIProxyBaseURL {
 		t.Fatalf("unexpected gateway settings: %+v", got)
 	}
-	if DefaultSettings().WorkloadsNamespace != DefaultWorkloadsNamespace {
-		t.Fatalf("expected default workloadsNamespace %q, got %q", DefaultWorkloadsNamespace, DefaultSettings().WorkloadsNamespace)
+	if !got.ScaleToZero.Enabled || got.ScaleToZero.IdleTimeout.Duration != 15*time.Minute || got.ScaleToZero.WakeCooldown.Duration != 15*time.Minute ||
+		got.ScaleToZero.DeploymentNamespace != "custom-system" || got.ScaleToZero.DeploymentName != "custom-gateway" {
+		t.Fatalf("unexpected scaleToZero settings: %+v", got.ScaleToZero)
+	}
+	defaults := DefaultSettings()
+	if defaults.WorkloadsNamespace != DefaultWorkloadsNamespace {
+		t.Fatalf("expected default workloadsNamespace %q, got %q", DefaultWorkloadsNamespace, defaults.WorkloadsNamespace)
+	}
+	if defaults.ScaleToZero.Enabled || defaults.ScaleToZero.IdleTimeout.Duration != DefaultIdleTimeout ||
+		defaults.ScaleToZero.WakeCooldown.Duration != DefaultIdleTimeout ||
+		defaults.ScaleToZero.DeploymentNamespace != DefaultSystemNamespace ||
+		defaults.ScaleToZero.DeploymentName != DefaultGatewayDeployment {
+		t.Fatalf("unexpected default scaleToZero settings: %+v", defaults.ScaleToZero)
 	}
 	if got.Providers.OpenAI.UpstreamURL != "https://openrouter.ai/api" {
 		t.Fatalf("expected custom openai upstream, got %q", got.Providers.OpenAI.UpstreamURL)
@@ -582,6 +598,22 @@ providers:
 	}
 	if _, err := LoadSettings(typoPath); err == nil {
 		t.Fatal("expected strict YAML unmarshal to reject unknown field")
+	}
+
+	negPath := filepath.Join(dir, "negative.yaml")
+	if err := os.WriteFile(negPath, []byte("scaleToZero:\n  idleTimeout: -1m\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile negative: %v", err)
+	}
+	if _, err := LoadSettings(negPath); err == nil {
+		t.Fatal("expected negative idleTimeout to be rejected")
+	}
+
+	negCooldownPath := filepath.Join(dir, "negative-cooldown.yaml")
+	if err := os.WriteFile(negCooldownPath, []byte("scaleToZero:\n  wakeCooldown: -1m\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile negative-cooldown: %v", err)
+	}
+	if _, err := LoadSettings(negCooldownPath); err == nil {
+		t.Fatal("expected negative wakeCooldown to be rejected")
 	}
 }
 

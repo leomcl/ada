@@ -69,6 +69,28 @@ if [ -n "$ts_authkey" ] && command -v tailscaled >/dev/null 2>&1; then
 		--advertise-tags="${TS_TAGS:-tag:ada}"
 fi
 
+wait_for_gateway() {
+	timeout="${ADA_GATEWAY_WAIT_SECONDS:-240}"
+	if [ "$timeout" -le 0 ]; then
+		return 0
+	fi
+	deadline=$(($(date +%s) + timeout))
+	if curl -sf --connect-timeout 2 --max-time 5 "$gateway/healthz" >/dev/null 2>&1; then
+		return 0
+	fi
+	echo "entrypoint: waiting for ada-gateway at $gateway/healthz (timeout ${timeout}s)..." >&2
+	while [ "$(date +%s)" -lt "$deadline" ]; do
+		sleep 2
+		if curl -sf --connect-timeout 2 --max-time 5 "$gateway/healthz" >/dev/null 2>&1; then
+			return 0
+		fi
+	done
+	echo "entrypoint: timed out waiting for ada-gateway at $gateway/healthz after ${timeout}s" >&2
+	exit 1
+}
+
+wait_for_gateway
+
 mkdir -p "$workspace"
 if [ -n "${ADA_REPO:-}" ] && [ ! -d "$workspace/.git" ]; then
 	git clone "https://github.com/${ADA_REPO%.git}.git" "$workspace"

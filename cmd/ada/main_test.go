@@ -46,6 +46,7 @@ access: rex
 harness: claude
 image: ghcr.io/leomcl/ada-base:v1
 namespace: team-sandboxes
+systemNamespace: custom-system
 gatewayURL: http://custom-gw:8080/
 runtimeClass: kata
 cpu: "4"
@@ -66,6 +67,7 @@ tailscaleAuthKey: ignored-from-file
 	}
 	if cfg.Repo != "leomcl/ada" || cfg.Access != "rex" || cfg.Harness != "claude" ||
 		cfg.Image != "ghcr.io/leomcl/ada-base:v1" || cfg.Namespace != "team-sandboxes" ||
+		cfg.SystemNamespace != "custom-system" ||
 		cfg.RuntimeClass != "kata" || cfg.CPU != "4" || cfg.Memory != "8Gi" ||
 		cfg.EphemeralStorage != "20Gi" || !cfg.Spot || cfg.TTL.Duration != 6*time.Hour ||
 		cfg.TailscaleAuthKey != "" {
@@ -78,7 +80,7 @@ tailscaleAuthKey: ignored-from-file
 		t.Fatalf("TailscaleAuthKey env default: got %q, want tskey-from-env", cfg.TailscaleAuthKey)
 	}
 
-	if _, err := parseFlags(fs, []string{"--access", "tty", "--harness", "", "--runtime-class", "", "--cpu", "1", "--memory", "2Gi", "--ephemeral-storage", "5Gi", "--spot=false", "--ttl", "2h", "--tailscale-authkey", "tskey-from-flag"}, upUsage); err != nil {
+	if _, err := parseFlags(fs, []string{"--access", "tty", "--harness", "", "--system-namespace", "", "--runtime-class", "", "--cpu", "1", "--memory", "2Gi", "--ephemeral-storage", "5Gi", "--spot=false", "--ttl", "2h", "--tailscale-authkey", "tskey-from-flag"}, upUsage); err != nil {
 		t.Fatalf("parseFlags: %v", err)
 	}
 
@@ -87,6 +89,9 @@ tailscaleAuthKey: ignored-from-file
 	}
 	if cfg.Harness != "" {
 		t.Fatalf("Harness empty override: got %q, want empty", cfg.Harness)
+	}
+	if cfg.SystemNamespace != "" {
+		t.Fatalf("SystemNamespace empty override: got %q, want empty", cfg.SystemNamespace)
 	}
 	if cfg.RuntimeClass != "" {
 		t.Fatalf("RuntimeClass empty override: got %q, want empty", cfg.RuntimeClass)

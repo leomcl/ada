@@ -38,13 +38,15 @@ type SandboxControllerConfig struct {
 }
 
 type SandboxController struct {
-	namespace  string
-	signingKey []byte
-	kube       kubernetes.Interface
-	dynamic    dynamic.Interface
-	informer   cache.SharedIndexInformer
-	queue      workqueue.TypedRateLimitingInterface[string]
-	now        func() time.Time
+	namespace    string
+	signingKey   []byte
+	kube         kubernetes.Interface
+	dynamic      dynamic.Interface
+	informer     cache.SharedIndexInformer
+	queue        workqueue.TypedRateLimitingInterface[string]
+	now          func() time.Time
+	activityMu   sync.Mutex
+	lastActivity time.Time
 }
 
 func NewSandboxController(cfg SandboxControllerConfig) (*SandboxController, error) {
@@ -89,6 +91,9 @@ func NewSandboxController(cfg SandboxControllerConfig) (*SandboxController, erro
 	if _, err := c.informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
 			if u, ok := obj.(*unstructured.Unstructured); ok {
+				if isActiveUnstructured(u) {
+					c.recordActivity()
+				}
 				c.queue.Add(u.GetName())
 			}
 		},
@@ -98,8 +103,17 @@ func NewSandboxController(cfg SandboxControllerConfig) (*SandboxController, erro
 			if !okOld || !okNew {
 				return
 			}
+			if isActiveUnstructured(oldU) || isActiveUnstructured(newU) {
+				c.recordActivity()
+			}
 			if !isOperatingModeRunning(oldU) && isOperatingModeRunning(newU) {
 				c.queue.Add(newU.GetName())
+			}
+		},
+		DeleteFunc: func(obj any) {
+			u := unstructuredFromDeleted(obj)
+			if u != nil && isOperatingModeRunning(u) {
+				c.recordActivity()
 			}
 		},
 	}); err != nil {
@@ -142,13 +156,36 @@ func (c *SandboxController) IsActive(name, repo string) bool {
 	if !ok {
 		return false
 	}
-	return u.GetDeletionTimestamp() == nil &&
-		isOperatingModeRunning(u) &&
-		u.GetAnnotations()[sandbox.RepoAnnotation] == repo
+	return isActiveUnstructured(u) && u.GetAnnotations()[sandbox.RepoAnnotation] == repo
+}
+
+func (c *SandboxController) ActiveCount() int {
+	count := 0
+	for _, item := range c.informer.GetIndexer().List() {
+		if u, ok := item.(*unstructured.Unstructured); ok && isActiveUnstructured(u) {
+			count++
+		}
+	}
+	return count
+}
+
+func (c *SandboxController) LastActivity() time.Time {
+	c.activityMu.Lock()
+	defer c.activityMu.Unlock()
+	return c.lastActivity
 }
 
 func (c *SandboxController) Delete(ctx context.Context, name string) error {
 	return c.dynamic.Resource(sandbox.SandboxGVR).Namespace(c.namespace).Delete(ctx, name, metav1.DeleteOptions{})
+}
+
+func (c *SandboxController) recordActivity() {
+	now := c.now().UTC()
+	c.activityMu.Lock()
+	if now.After(c.lastActivity) {
+		c.lastActivity = now
+	}
+	c.activityMu.Unlock()
 }
 
 func (c *SandboxController) getCachedUnstructured(name string) (*unstructured.Unstructured, bool) {
@@ -160,9 +197,25 @@ func (c *SandboxController) getCachedUnstructured(name string) (*unstructured.Un
 	return u, ok
 }
 
+func isActiveUnstructured(u *unstructured.Unstructured) bool {
+	return u.GetDeletionTimestamp() == nil && isOperatingModeRunning(u)
+}
+
 func isOperatingModeRunning(u *unstructured.Unstructured) bool {
 	mode, found, err := unstructured.NestedString(u.Object, "spec", "operatingMode")
 	return err == nil && found && mode == string(sandbox.SandboxOperatingModeRunning)
+}
+
+func unstructuredFromDeleted(obj any) *unstructured.Unstructured {
+	if u, ok := obj.(*unstructured.Unstructured); ok {
+		return u
+	}
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		if u, ok := tombstone.Obj.(*unstructured.Unstructured); ok {
+			return u
+		}
+	}
+	return nil
 }
 
 func (c *SandboxController) runWorker(ctx context.Context) {
@@ -191,7 +244,7 @@ func (c *SandboxController) processNextItem(ctx context.Context) bool {
 
 func (c *SandboxController) reconcileTokenSecret(ctx context.Context, name string) error {
 	u, ok := c.getCachedUnstructured(name)
-	if !ok || u.GetDeletionTimestamp() != nil || !isOperatingModeRunning(u) {
+	if !ok || !isActiveUnstructured(u) {
 		return nil
 	}
 
