@@ -47,6 +47,43 @@ subjects:
     name: ada-gateway
     namespace: ada-system
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ada-gateway-scaler
+  namespace: ada-system
+rules:
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+    resourceNames:
+      - ada-gateway
+    verbs:
+      - get
+  - apiGroups:
+      - apps
+    resources:
+      - deployments/scale
+    resourceNames:
+      - ada-gateway
+    verbs:
+      - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ada-gateway-scaler
+  namespace: ada-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ada-gateway-scaler
+subjects:
+  - kind: ServiceAccount
+    name: ada-gateway
+    namespace: ada-system
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -78,6 +115,11 @@ data:
         upstreamURL: https://api.anthropic.com
       google:
         upstreamURL: https://generativelanguage.googleapis.com
+    scaleToZero:
+      enabled: true
+      idleTimeout: 10m
+      deploymentNamespace: ada-system
+      deploymentName: ada-gateway
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -87,7 +129,7 @@ metadata:
   labels:
     app.kubernetes.io/name: ada-gateway
 spec:
-  replicas: 1
+  replicas: 0
   strategy:
     type: Recreate
   selector:

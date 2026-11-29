@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -21,6 +22,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/utils/ptr"
 )
 
 func newTestDynamicClient(t *testing.T) *dynamicfake.FakeDynamicClient {
@@ -425,5 +427,70 @@ func TestWaitReady(t *testing.T) {
 	defer cancelFail()
 	if _, err := client.WaitReady(failCtx, DefaultWorkloadsNamespace, "ada-wait"); err == nil || !strings.Contains(err.Error(), "PodFailed") {
 		t.Fatalf("expected terminal PodFailed error, got %v", err)
+	}
+}
+
+func TestEnsureGatewayRunning(t *testing.T) {
+	ctx := context.Background()
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      DefaultGatewayDeployment,
+			Namespace: DefaultSystemNamespace,
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: ptr.To(int32(0)),
+		},
+	}
+	client, kubeClient, _ := newTestClient(t, deploy)
+
+	// Empty system namespace is a no-op.
+	if err := client.EnsureGatewayRunning(ctx, ""); err != nil {
+		t.Fatalf("EnsureGatewayRunning(empty): %v", err)
+	}
+	got, err := kubeClient.AppsV1().Deployments(DefaultSystemNamespace).Get(ctx, DefaultGatewayDeployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get deployment: %v", err)
+	}
+	if got.Spec.Replicas == nil || *got.Spec.Replicas != 0 {
+		t.Fatalf("expected replicas to remain 0 when namespace empty, got %v", got.Spec.Replicas)
+	}
+
+	before := time.Now().UTC().Add(-time.Second)
+	if err := client.EnsureGatewayRunning(ctx, DefaultSystemNamespace); err != nil {
+		t.Fatalf("EnsureGatewayRunning: %v", err)
+	}
+	after := time.Now().UTC().Add(time.Second)
+
+	got, err = kubeClient.AppsV1().Deployments(DefaultSystemNamespace).Get(ctx, DefaultGatewayDeployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get deployment after wake: %v", err)
+	}
+	if got.Spec.Replicas == nil || *got.Spec.Replicas != 1 {
+		t.Fatalf("expected replicas=1 after wake, got %v", got.Spec.Replicas)
+	}
+	rawWake := got.Annotations[GatewayLastWakeAnnotation]
+	firstWake, err := time.Parse(time.RFC3339Nano, rawWake)
+	if err != nil {
+		t.Fatalf("parse %s %q: %v", GatewayLastWakeAnnotation, rawWake, err)
+	}
+	if firstWake.Before(before) || firstWake.After(after) {
+		t.Fatalf("wake timestamp %s outside [%s, %s]", firstWake, before, after)
+	}
+
+	// Second wake while already at replicas=1 still refreshes ada.io/last-wake.
+	time.Sleep(2 * time.Millisecond)
+	if err := client.EnsureGatewayRunning(ctx, DefaultSystemNamespace); err != nil {
+		t.Fatalf("EnsureGatewayRunning(second): %v", err)
+	}
+	got, err = kubeClient.AppsV1().Deployments(DefaultSystemNamespace).Get(ctx, DefaultGatewayDeployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get deployment after second wake: %v", err)
+	}
+	secondWake, err := time.Parse(time.RFC3339Nano, got.Annotations[GatewayLastWakeAnnotation])
+	if err != nil {
+		t.Fatalf("parse second wake timestamp: %v", err)
+	}
+	if !secondWake.After(firstWake) {
+		t.Fatalf("expected second wake %s to be after first wake %s", secondWake, firstWake)
 	}
 }

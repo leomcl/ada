@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -76,15 +77,39 @@ func main() {
 		log.Fatalf("init gateway: %v", err)
 	}
 
+	var idleScaler *gateway.IdleScaler
+	if settings.ScaleToZero.Enabled {
+		idleScaler, err = gateway.NewIdleScaler(gateway.IdleScalerConfig{
+			Namespace:      settings.ScaleToZero.DeploymentNamespace,
+			DeploymentName: settings.ScaleToZero.DeploymentName,
+			IdleTimeout:    settings.ScaleToZero.IdleTimeout.Duration,
+			WakeCooldown:   settings.ScaleToZero.WakeCooldown.Duration,
+			Kube:           kubeClient,
+			Sandboxes:      controller,
+		})
+		if err != nil {
+			log.Fatalf("init idle scaler: %v", err)
+		}
+	}
+
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	ctrlCtx, cancelController := context.WithCancel(context.Background())
-	controllerDone := make(chan struct{})
+	scalerCtx, cancelScaler := context.WithCancel(context.Background())
+	var bgWG sync.WaitGroup
+	bgWG.Add(1)
 	go func() {
-		defer close(controllerDone)
+		defer bgWG.Done()
 		controller.Run(ctrlCtx)
 	}()
+	if idleScaler != nil {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			idleScaler.Run(scalerCtx)
+		}()
+	}
 
 	server := &http.Server{
 		Addr:              settings.ListenAddr,
@@ -94,7 +119,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("ada-gateway listening on %s (workloadsNamespace=%s)", settings.ListenAddr, settings.WorkloadsNamespace)
+		log.Printf("ada-gateway listening on %s (workloadsNamespace=%s, scaleToZero=%t)", settings.ListenAddr, settings.WorkloadsNamespace, settings.ScaleToZero.Enabled)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -103,19 +128,21 @@ func main() {
 
 	select {
 	case err := <-errCh:
+		cancelScaler()
 		cancelController()
-		<-controllerDone
+		bgWG.Wait()
 		if err != nil {
 			log.Fatal(err)
 		}
 	case <-sigCtx.Done():
+		cancelScaler()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			log.Printf("http server shutdown: %v", err)
 		}
 		cancelController()
-		<-controllerDone
+		bgWG.Wait()
 	}
 }
 

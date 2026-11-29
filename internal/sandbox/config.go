@@ -11,6 +11,9 @@ import (
 
 const (
 	DefaultWorkloadsNamespace = "agent-sandbox-workloads"
+	DefaultSystemNamespace    = "ada-system"
+	DefaultGatewayDeployment  = "ada-gateway"
+	GatewayLastWakeAnnotation = "ada.io/last-wake"
 	DefaultTokenTTL           = 12 * time.Hour
 
 	defaultBaseImage        = "ada-base:latest"
@@ -29,6 +32,7 @@ type Config struct {
 	Harness          string          `json:"harness"`
 	Image            string          `json:"image"`
 	Namespace        string          `json:"namespace"`
+	SystemNamespace  string          `json:"systemNamespace"`
 	GatewayURL       string          `json:"gatewayURL"`
 	RuntimeClass     string          `json:"runtimeClass"`
 	CPU              string          `json:"cpu"`
@@ -44,6 +48,7 @@ func Defaults() Config {
 		Access:           defaultAccessMode,
 		Image:            defaultBaseImage,
 		Namespace:        DefaultWorkloadsNamespace,
+		SystemNamespace:  DefaultSystemNamespace,
 		GatewayURL:       defaultGatewayURL,
 		RuntimeClass:     defaultRuntimeClassName,
 		CPU:              defaultCPU,
@@ -59,6 +64,11 @@ func (c *Config) normalize() {
 	c.CPU = strings.TrimSpace(c.CPU)
 	c.Memory = strings.TrimSpace(c.Memory)
 	c.EphemeralStorage = strings.TrimSpace(c.EphemeralStorage)
+}
+
+func (c Config) Validate() error {
+	c.normalize()
+	return c.validate()
 }
 
 func (c Config) validate() error {

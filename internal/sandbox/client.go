@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -78,6 +80,38 @@ func loadKubeConfig() (*rest.Config, error) {
 		return inClusterCfg, nil
 	}
 	return nil, fmt.Errorf("load kubeconfig: %w", err)
+}
+
+func (c *Client) EnsureGatewayRunning(ctx context.Context, systemNamespace string) error {
+	namespace := strings.TrimSpace(systemNamespace)
+	if namespace == "" {
+		return nil
+	}
+
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]string{
+				GatewayLastWakeAnnotation: time.Now().UTC().Format(time.RFC3339Nano),
+			},
+		},
+		"spec": map[string]any{
+			"replicas": 1,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("marshal gateway wake patch: %w", err)
+	}
+
+	if _, err := c.kube.AppsV1().Deployments(namespace).Patch(
+		ctx,
+		DefaultGatewayDeployment,
+		types.MergePatchType,
+		patch,
+		metav1.PatchOptions{},
+	); err != nil {
+		return fmt.Errorf("wake gateway deployment %s/%s: %w", namespace, DefaultGatewayDeployment, err)
+	}
+	return nil
 }
 
 func (c *Client) Create(ctx context.Context, cfg Config) (*Sandbox, error) {

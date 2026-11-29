@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
 	"github.com/leomcl/ada/internal/sandbox"
@@ -14,6 +16,9 @@ const (
 	DefaultConfigPath           = "/etc/ada/gateway.yaml"
 	DefaultListenAddr           = "127.0.0.1:8080"
 	DefaultWorkloadsNamespace   = sandbox.DefaultWorkloadsNamespace
+	DefaultSystemNamespace      = sandbox.DefaultSystemNamespace
+	DefaultGatewayDeployment    = sandbox.DefaultGatewayDeployment
+	DefaultIdleTimeout          = 10 * time.Minute
 	DefaultGitHubBaseURL        = "https://github.com"
 	DefaultGitHubAPIBaseURL     = "https://api.github.com"
 	DefaultCLIProxyBaseURL      = "http://127.0.0.1:8317"
@@ -23,11 +28,20 @@ const (
 )
 
 type Settings struct {
-	ListenAddr         string           `json:"listenAddr"`
-	WorkloadsNamespace string           `json:"workloadsNamespace"`
-	GitHub             GitHubSettings   `json:"github"`
-	CLIProxy           CLIProxySettings `json:"cliproxy"`
-	Providers          ProviderSettings `json:"providers"`
+	ListenAddr         string              `json:"listenAddr"`
+	WorkloadsNamespace string              `json:"workloadsNamespace"`
+	GitHub             GitHubSettings      `json:"github"`
+	CLIProxy           CLIProxySettings    `json:"cliproxy"`
+	Providers          ProviderSettings    `json:"providers"`
+	ScaleToZero        ScaleToZeroSettings `json:"scaleToZero"`
+}
+
+type ScaleToZeroSettings struct {
+	Enabled             bool            `json:"enabled"`
+	IdleTimeout         metav1.Duration `json:"idleTimeout"`
+	WakeCooldown        metav1.Duration `json:"wakeCooldown"`
+	DeploymentNamespace string          `json:"deploymentNamespace"`
+	DeploymentName      string          `json:"deploymentName"`
 }
 
 type GitHubSettings struct {
@@ -73,6 +87,12 @@ func LoadSettings(path string) (Settings, error) {
 	if err := yaml.UnmarshalStrict(data, &settings); err != nil {
 		return Settings{}, fmt.Errorf("parse gateway config %s: %w", path, err)
 	}
+	if settings.ScaleToZero.IdleTimeout.Duration < 0 {
+		return Settings{}, fmt.Errorf("parse gateway config %s: scaleToZero.idleTimeout must be non-negative", path)
+	}
+	if settings.ScaleToZero.WakeCooldown.Duration < 0 {
+		return Settings{}, fmt.Errorf("parse gateway config %s: scaleToZero.wakeCooldown must be non-negative", path)
+	}
 	return settings.withDefaults(), nil
 }
 
@@ -85,6 +105,14 @@ func (s Settings) withDefaults() Settings {
 	s.Providers.OpenAI.UpstreamURL = stringOrDefault(s.Providers.OpenAI.UpstreamURL, DefaultOpenAIUpstreamURL)
 	s.Providers.Anthropic.UpstreamURL = stringOrDefault(s.Providers.Anthropic.UpstreamURL, DefaultAnthropicUpstreamURL)
 	s.Providers.Google.UpstreamURL = stringOrDefault(s.Providers.Google.UpstreamURL, DefaultGoogleUpstreamURL)
+	if s.ScaleToZero.IdleTimeout.Duration == 0 {
+		s.ScaleToZero.IdleTimeout.Duration = DefaultIdleTimeout
+	}
+	if s.ScaleToZero.WakeCooldown.Duration == 0 {
+		s.ScaleToZero.WakeCooldown.Duration = s.ScaleToZero.IdleTimeout.Duration
+	}
+	s.ScaleToZero.DeploymentNamespace = stringOrDefault(s.ScaleToZero.DeploymentNamespace, DefaultSystemNamespace)
+	s.ScaleToZero.DeploymentName = stringOrDefault(s.ScaleToZero.DeploymentName, DefaultGatewayDeployment)
 	return s
 }
 
