@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -60,16 +61,18 @@ func main() {
 		log.Fatalf("init sandbox controller: %v", err)
 	}
 
+	secrets := gateway.Secrets{
+		SigningKey:      signingKey,
+		GitHubPAT:       os.Getenv("GITHUB_PAT"),
+		CLIProxyAPIKey:  os.Getenv("CLIPROXY_API_KEY"),
+		OpenAIAPIKey:    os.Getenv("OPENAI_API_KEY"),
+		AnthropicAPIKey: os.Getenv("ANTHROPIC_API_KEY"),
+		GoogleAPIKey:    os.Getenv("GEMINI_API_KEY"),
+	}
+
 	handler, err := gateway.NewHandler(gateway.Config{
-		Settings: settings,
-		Secrets: gateway.Secrets{
-			SigningKey:      signingKey,
-			GitHubPAT:       os.Getenv("GITHUB_PAT"),
-			CLIProxyAPIKey:  os.Getenv("CLIPROXY_API_KEY"),
-			OpenAIAPIKey:    os.Getenv("OPENAI_API_KEY"),
-			AnthropicAPIKey: os.Getenv("ANTHROPIC_API_KEY"),
-			GoogleAPIKey:    os.Getenv("GEMINI_API_KEY"),
-		},
+		Settings:    settings,
+		Secrets:     secrets,
 		AuditLogger: slog.New(slog.NewJSONHandler(os.Stdout, nil)),
 		Sandboxes:   controller,
 	})
@@ -119,7 +122,13 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("ada-gateway listening on %s (workloadsNamespace=%s, scaleToZero=%t)", settings.ListenAddr, settings.WorkloadsNamespace, settings.ScaleToZero.Enabled)
+		log.Printf("ada-gateway listening on %s (workloadsNamespace=%s, scaleToZero=%t, cliproxy=%t, directProviders=%v)",
+			settings.ListenAddr,
+			settings.WorkloadsNamespace,
+			settings.ScaleToZero.Enabled,
+			settings.CLIProxy.Enabled,
+			configuredDirectProviders(secrets),
+		)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -144,6 +153,20 @@ func main() {
 		cancelController()
 		bgWG.Wait()
 	}
+}
+
+func configuredDirectProviders(secrets gateway.Secrets) []string {
+	var providers []string
+	if strings.TrimSpace(secrets.OpenAIAPIKey) != "" {
+		providers = append(providers, "openai")
+	}
+	if strings.TrimSpace(secrets.AnthropicAPIKey) != "" {
+		providers = append(providers, "anthropic")
+	}
+	if strings.TrimSpace(secrets.GoogleAPIKey) != "" {
+		providers = append(providers, "google")
+	}
+	return providers
 }
 
 func loadSettings(path string) (gateway.Settings, error) {
