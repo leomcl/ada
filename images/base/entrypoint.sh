@@ -52,6 +52,44 @@ if [ "${1:-}" = "--install-only" ]; then
 	exit 0
 fi
 
+configure_opencode() {
+	config_dir="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/opencode"
+	config_file="$config_dir/opencode.json"
+	if [ -f "$config_file" ]; then
+		return 0
+	fi
+	mkdir -p "$config_dir"
+	cat >"$config_file" <<EOF
+{
+  "\$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "openai": {
+      "options": {
+        "baseURL": "$gateway/v1",
+        "apiKey": "{env:ADA_TOKEN}"
+      }
+    },
+    "anthropic": {
+      "options": {
+        "baseURL": "$gateway/anthropic/v1",
+        "apiKey": "{env:ADA_TOKEN}"
+      }
+    },
+    "google": {
+      "options": {
+        "baseURL": "$gateway/google/v1beta",
+        "apiKey": "{env:ADA_TOKEN}"
+      }
+    }
+  }
+}
+EOF
+}
+
+if command -v opencode >/dev/null 2>&1; then
+	configure_opencode
+fi
+
 if [ "$gateway" != "http://ada-gateway.ada-system.svc:8080" ]; then
 	git config --system --remove-section "url.http://ada-gateway.ada-system.svc:8080/github/" 2>/dev/null || true
 	git config --system url."$gateway/github/".insteadOf "https://github.com/"
