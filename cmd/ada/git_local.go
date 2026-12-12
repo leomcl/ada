@@ -118,6 +118,61 @@ func detectLocalGitContext(ctx context.Context, dir string) (*localGitContext, e
 	return gctx, nil
 }
 
+const maxListedUntrackedFiles = 5
+
+func remoteBranchExists(ctx context.Context, topLevel, branch string) bool {
+	if branch == "" {
+		return false
+	}
+	_, err := runGitOutput(ctx, topLevel, nil, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+branch)
+	return err == nil
+}
+
+func deleteRemoteRef(ctx context.Context, topLevel, ref string) error {
+	if ref == "" {
+		return nil
+	}
+	if _, err := runGitOutput(ctx, topLevel, nil, "push", "origin", "--delete", ref); err != nil {
+		return fmt.Errorf("delete remote ref %s: %w", ref, err)
+	}
+	return nil
+}
+
+func listUntrackedFiles(ctx context.Context, topLevel string) ([]string, error) {
+	porcelain, err := runGitOutput(ctx, topLevel, nil, "status", "--porcelain")
+	if err != nil {
+		return nil, fmt.Errorf("list untracked files: %w", err)
+	}
+	return parseUntrackedFiles(porcelain), nil
+}
+
+func parseUntrackedFiles(porcelain string) []string {
+	var untracked []string
+	for _, line := range strings.Split(porcelain, "\n") {
+		if path, ok := strings.CutPrefix(line, "?? "); ok && path != "" {
+			untracked = append(untracked, path)
+		}
+	}
+	return untracked
+}
+
+func formatUntrackedNotice(files []string) string {
+	if len(files) == 0 {
+		return ""
+	}
+	shown := files
+	extra := 0
+	if len(files) > maxListedUntrackedFiles {
+		shown = files[:maxListedUntrackedFiles]
+		extra = len(files) - maxListedUntrackedFiles
+	}
+	summary := strings.Join(shown, ", ")
+	if extra > 0 {
+		summary = fmt.Sprintf("%s (+%d more)", summary, extra)
+	}
+	return fmt.Sprintf("Including untracked files in WIP snapshot: %s", summary)
+}
+
 func detectWIPStatus(ctx context.Context, topLevel, branch string) (wipStatus, error) {
 	porcelain, err := runGitOutput(ctx, topLevel, nil, "status", "--porcelain")
 	if err != nil {
@@ -131,17 +186,12 @@ func detectWIPStatus(ctx context.Context, topLevel, branch string) (wipStatus, e
 		return status, nil
 	}
 
-	if branch == "" {
+	if branch == "" || !remoteBranchExists(ctx, topLevel, branch) {
 		status.Unpushed = true
 		return status, nil
 	}
 
 	remoteRef := "refs/remotes/origin/" + branch
-	if _, err := runGitOutput(ctx, topLevel, nil, "rev-parse", "--verify", "--quiet", remoteRef); err != nil {
-		status.Unpushed = true
-		return status, nil
-	}
-
 	aheadRaw, err := runGitOutput(ctx, topLevel, nil, "rev-list", "--count", remoteRef+"..HEAD")
 	if err != nil {
 		return wipStatus{}, fmt.Errorf("check commits ahead of %s: %w", remoteRef, err)

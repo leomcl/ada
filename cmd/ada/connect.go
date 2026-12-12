@@ -127,7 +127,8 @@ func handleInteractiveExit(
 	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 
-	if _, err := client.Get(checkCtx, namespace, sandboxName); err != nil {
+	sb, err := client.Get(checkCtx, namespace, sandboxName)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			fmt.Fprintf(out, "Sandbox %s is already torn down.\n", sandboxName)
 			return nil
@@ -136,6 +137,10 @@ func handleInteractiveExit(
 			return connectErr
 		}
 		return err
+	}
+	if sb != nil && sb.DeletionTimestamp != nil {
+		fmt.Fprintf(out, "Sandbox %s is already tearing down.\n", sandboxName)
+		return nil
 	}
 
 	fmt.Fprintf(out, "Session exited on %s. Tear down cloud sandbox now? [Y/n]: ", sandboxName)

@@ -296,3 +296,115 @@ func TestPushWIPSnapshotUnbornHEAD(t *testing.T) {
 		t.Fatalf("expected hello.txt to remain untracked locally, got %q", got)
 	}
 }
+
+func TestRemoteBranchExists(t *testing.T) {
+	ctx := context.Background()
+	_, workDir := setupOriginAndClone(t)
+
+	if !remoteBranchExists(ctx, workDir, "main") {
+		t.Fatal("expected origin/main to exist")
+	}
+	if remoteBranchExists(ctx, workDir, "") {
+		t.Fatal("expected empty branch to return false")
+	}
+
+	runTestGit(t, workDir, "checkout", "-b", "local-unpushed")
+	if remoteBranchExists(ctx, workDir, "local-unpushed") {
+		t.Fatal("expected unpushed local branch not to exist on origin")
+	}
+
+	runTestGit(t, workDir, "push", "-u", "origin", "local-unpushed")
+	if !remoteBranchExists(ctx, workDir, "local-unpushed") {
+		t.Fatal("expected pushed branch to exist on origin")
+	}
+}
+
+func TestDeleteRemoteRef(t *testing.T) {
+	ctx := context.Background()
+	bareDir, workDir := setupOriginAndClone(t)
+
+	wipRef, err := pushWIPSnapshot(ctx, workDir, "sb-cleanup", false)
+	if err != nil {
+		t.Fatalf("pushWIPSnapshot: %v", err)
+	}
+	if got := strings.TrimSpace(runTestGit(t, bareDir, "rev-parse", "--verify", wipRef)); got == "" {
+		t.Fatalf("expected %s to exist on origin", wipRef)
+	}
+
+	if err := deleteRemoteRef(ctx, workDir, wipRef); err != nil {
+		t.Fatalf("deleteRemoteRef: %v", err)
+	}
+	if err := deleteRemoteRef(ctx, workDir, ""); err != nil {
+		t.Fatalf("deleteRemoteRef(empty): %v", err)
+	}
+
+	check := exec.Command("git", "-C", bareDir, "show-ref", "--verify", "--quiet", wipRef)
+	if err := check.Run(); err == nil {
+		t.Fatalf("expected %s to be deleted from origin", wipRef)
+	}
+}
+
+func TestListUntrackedFilesAndNotice(t *testing.T) {
+	ctx := context.Background()
+	_, workDir := setupOriginAndClone(t)
+
+	if err := os.WriteFile(filepath.Join(workDir, ".gitignore"), []byte("ignored.log\n"), 0o644); err != nil {
+		t.Fatalf("write .gitignore: %v", err)
+	}
+	runTestGit(t, workDir, "add", ".gitignore")
+	runTestGit(t, workDir, "commit", "-m", "add gitignore")
+
+	if err := os.WriteFile(filepath.Join(workDir, "README.md"), []byte("modified\n"), 0o644); err != nil {
+		t.Fatalf("modify README.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "staged.txt"), []byte("staged\n"), 0o644); err != nil {
+		t.Fatalf("write staged.txt: %v", err)
+	}
+	runTestGit(t, workDir, "add", "staged.txt")
+	if err := os.WriteFile(filepath.Join(workDir, "ignored.log"), []byte("ignored\n"), 0o644); err != nil {
+		t.Fatalf("write ignored.log: %v", err)
+	}
+
+	emptyUntracked, err := listUntrackedFiles(ctx, workDir)
+	if err != nil {
+		t.Fatalf("listUntrackedFiles(none): %v", err)
+	}
+	if len(emptyUntracked) != 0 {
+		t.Fatalf("expected 0 untracked files, got %v", emptyUntracked)
+	}
+	if notice := formatUntrackedNotice(emptyUntracked); notice != "" {
+		t.Fatalf("expected empty notice, got %q", notice)
+	}
+
+	wantFiles := []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt"}
+	for _, name := range wantFiles {
+		if err := os.WriteFile(filepath.Join(workDir, name), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	gotUntracked, err := listUntrackedFiles(ctx, workDir)
+	if err != nil {
+		t.Fatalf("listUntrackedFiles: %v", err)
+	}
+	if len(gotUntracked) != len(wantFiles) {
+		t.Fatalf("untracked files: got %v, want %v", gotUntracked, wantFiles)
+	}
+	for i, want := range wantFiles {
+		if gotUntracked[i] != want {
+			t.Fatalf("untracked[%d]: got %q, want %q", i, gotUntracked[i], want)
+		}
+	}
+
+	notice := formatUntrackedNotice(gotUntracked)
+	wantNotice := "Including untracked files in WIP snapshot: a.txt, b.txt, c.txt, d.txt, e.txt (+2 more)"
+	if notice != wantNotice {
+		t.Fatalf("notice:\ngot:  %q\nwant: %q", notice, wantNotice)
+	}
+
+	shortNotice := formatUntrackedNotice(gotUntracked[:2])
+	wantShort := "Including untracked files in WIP snapshot: a.txt, b.txt"
+	if shortNotice != wantShort {
+		t.Fatalf("short notice:\ngot:  %q\nwant: %q", shortNotice, wantShort)
+	}
+}
