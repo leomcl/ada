@@ -1,11 +1,13 @@
 #!/usr/bin/env sh
 set -eu
 
-export PATH="/root/.local/bin:/root/.opencode/bin:$PATH"
+export HOME="${HOME:-/home/ada}"
+export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
 export ADA_GATEWAY="${ADA_GATEWAY:-http://ada-gateway.ada-system.svc:8080}"
 gateway="${ADA_GATEWAY%/}"
 workspace="${WORKSPACE:-/workspace}"
 access="${ACCESS:-tty}"
+harnesses="${HARNESSES:-}"
 harness="${HARNESS:-}"
 ts_authkey="${TS_AUTHKEY:-}"
 unset TS_AUTHKEY
@@ -30,6 +32,20 @@ install_harness() {
 	esac
 }
 
+install_harnesses() {
+	old_ifs="$IFS"
+	IFS=","
+	for item in $1; do
+		IFS="$old_ifs"
+		trimmed="$(printf '%s' "$item" | tr -d '[:space:]')"
+		if [ -n "$trimmed" ]; then
+			install_harness "$trimmed"
+		fi
+		IFS=","
+	done
+	IFS="$old_ifs"
+}
+
 install_rex() {
 	command -v rex >/dev/null 2>&1 || curl -fsSL "${REX_INSTALL_URL:-https://pkgs.superlogical.com/rex/install.sh}" | sh
 }
@@ -38,6 +54,9 @@ install_tailscale() {
 	command -v tailscaled >/dev/null 2>&1 || curl -fsSL https://tailscale.com/install.sh | sh
 }
 
+if [ -n "$harnesses" ]; then
+	install_harnesses "$harnesses"
+fi
 install_harness "$harness"
 
 if [ "$access" = "rex" ] || [ "${WITH_REX:-false}" = "true" ]; then
@@ -52,8 +71,23 @@ if [ "${1:-}" = "--install-only" ]; then
 	exit 0
 fi
 
+seed_file() {
+	src="$1"
+	dst="$2"
+	if [ ! -f "$src" ] || [ -f "$dst" ]; then
+		return 0
+	fi
+	mkdir -p "$(dirname "$dst")"
+	cp "$src" "$dst"
+}
+
+seed_file /etc/ada/agent-instructions.md "$HOME/.claude/CLAUDE.md"
+seed_file /etc/ada/agent-instructions.md "$HOME/.gemini/GEMINI.md"
+seed_file /etc/ada/agent-instructions.md "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/AGENTS.md"
+seed_file /etc/ada/antigravity-settings.json "$HOME/.gemini/antigravity-cli/settings.json"
+
 configure_opencode() {
-	config_dir="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/opencode"
+	config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 	config_file="$config_dir/opencode.json"
 	if [ -f "$config_file" ]; then
 		return 0
@@ -88,11 +122,6 @@ EOF
 
 if command -v opencode >/dev/null 2>&1; then
 	configure_opencode
-fi
-
-if [ "$gateway" != "http://ada-gateway.ada-system.svc:8080" ]; then
-	git config --system --remove-section "url.http://ada-gateway.ada-system.svc:8080/github/" 2>/dev/null || true
-	git config --system url."$gateway/github/".insteadOf "https://github.com/"
 fi
 
 if [ -n "$ts_authkey" ] && command -v tailscaled >/dev/null 2>&1; then
@@ -132,6 +161,16 @@ wait_for_gateway
 mkdir -p "$workspace"
 if [ -n "${ADA_REPO:-}" ] && [ ! -d "$workspace/.git" ]; then
 	git clone "https://github.com/${ADA_REPO%.git}.git" "$workspace"
+	ada_branch="ada/${ADA_SANDBOX_NAME:-work}"
+	if [ -n "${ADA_WIP_REF:-}" ]; then
+		git -C "$workspace" fetch origin "$ADA_WIP_REF"
+		git -C "$workspace" checkout -B "$ada_branch" FETCH_HEAD
+	elif [ -n "${ADA_BRANCH:-}" ]; then
+		git -C "$workspace" fetch origin "$ADA_BRANCH"
+		git -C "$workspace" checkout -B "$ada_branch" FETCH_HEAD
+	else
+		git -C "$workspace" checkout -B "$ada_branch"
+	fi
 fi
 cd "$workspace"
 

@@ -8,7 +8,7 @@ usage() {
 
 title=""
 body=""
-base="main"
+base=""
 head=""
 
 while [ $# -gt 0 ]; do
@@ -64,6 +64,15 @@ if [ -z "${ADA_REPO:-}" ]; then
 	exit 1
 fi
 
+if [ -z "$base" ]; then
+	if origin_head="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)"; then
+		base="${origin_head#origin/}"
+	fi
+	if [ -z "$base" ]; then
+		base="main"
+	fi
+fi
+
 if [ -z "$head" ]; then
 	head="$(git rev-parse --abbrev-ref HEAD)"
 fi
@@ -74,6 +83,11 @@ case "$head" in
 		exit 1
 		;;
 esac
+
+if [ "$head" = "$base" ]; then
+	echo "ada-pr: refusing to open PR when head branch '$head' equals base branch '$base'" >&2
+	exit 1
+fi
 
 gateway="${ADA_GATEWAY:-http://ada-gateway.ada-system.svc:8080}"
 payload="$(jq -n \
