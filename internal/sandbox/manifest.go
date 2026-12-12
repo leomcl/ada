@@ -26,6 +26,8 @@ const (
 	spotAnnotation         = "ada.io/spot"
 	podNameAnnotation      = "agents.x-k8s.io/pod-name"
 	gkeSpotNodeSelectorKey = "cloud.google.com/gke-spot"
+	defaultGitAuthorName   = "Ada"
+	defaultGitAuthorEmail  = "ada@localhost"
 )
 
 func TokenSecretName(sandboxName string) string {
@@ -110,6 +112,15 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 	podSpec := corev1.PodSpec{
 		AutomountServiceAccountToken: ptr.To(false),
 		RestartPolicy:                corev1.RestartPolicyNever,
+		SecurityContext: &corev1.PodSecurityContext{
+			RunAsNonRoot: ptr.To(true),
+			RunAsUser:    ptr.To[int64](1000),
+			RunAsGroup:   ptr.To[int64](1000),
+			FSGroup:      ptr.To[int64](1000),
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeRuntimeDefault,
+			},
+		},
 		Containers: []corev1.Container{
 			{
 				Name:       "sandbox",
@@ -119,6 +130,9 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 				Resources:  buildResources(cfg),
 				SecurityContext: &corev1.SecurityContext{
 					AllowPrivilegeEscalation: ptr.To(false),
+					Capabilities: &corev1.Capabilities{
+						Drop: []corev1.Capability{"ALL"},
+					},
 				},
 				// entrypoint.sh touches /tmp/ada-ready once harness setup and git clone finish.
 				ReadinessProbe: &corev1.Probe{
@@ -202,6 +216,12 @@ func buildEnv(cfg Config, sandboxName string) []corev1.EnvVar {
 		corev1.EnvVar{Name: "ADA_SANDBOX_NAME", Value: sandboxName},
 		corev1.EnvVar{Name: "ACCESS", Value: cfg.Access},
 	)
+	if cfg.Branch != "" {
+		env = append(env, corev1.EnvVar{Name: "ADA_BRANCH", Value: cfg.Branch})
+	}
+	if cfg.WIPRef != "" {
+		env = append(env, corev1.EnvVar{Name: "ADA_WIP_REF", Value: cfg.WIPRef})
+	}
 	if cfg.Harness != "" {
 		env = append(env, corev1.EnvVar{Name: "HARNESS", Value: cfg.Harness})
 	}
@@ -211,6 +231,25 @@ func buildEnv(cfg Config, sandboxName string) []corev1.EnvVar {
 		corev1.EnvVar{Name: "ANTHROPIC_BASE_URL", Value: cfg.GatewayURL + "/anthropic"},
 		corev1.EnvVar{Name: "GEMINI_API_BASE_URL", Value: cfg.GatewayURL + "/google"},
 		corev1.EnvVar{Name: "GOOGLE_GEMINI_BASE_URL", Value: cfg.GatewayURL + "/google"},
+		corev1.EnvVar{Name: "GIT_CONFIG_COUNT", Value: "2"},
+		corev1.EnvVar{Name: "GIT_CONFIG_KEY_0", Value: fmt.Sprintf("url.%s/github/.insteadOf", cfg.GatewayURL)},
+		corev1.EnvVar{Name: "GIT_CONFIG_VALUE_0", Value: "https://github.com/"},
+		corev1.EnvVar{Name: "GIT_CONFIG_KEY_1", Value: "credential.helper"},
+		corev1.EnvVar{Name: "GIT_CONFIG_VALUE_1", Value: "!f() { echo username=x-access-token; echo password=$ADA_TOKEN; }; f"},
+	)
+	authorName := cfg.GitAuthorName
+	if authorName == "" {
+		authorName = defaultGitAuthorName
+	}
+	authorEmail := cfg.GitAuthorEmail
+	if authorEmail == "" {
+		authorEmail = defaultGitAuthorEmail
+	}
+	env = append(env,
+		corev1.EnvVar{Name: "GIT_AUTHOR_NAME", Value: authorName},
+		corev1.EnvVar{Name: "GIT_COMMITTER_NAME", Value: authorName},
+		corev1.EnvVar{Name: "GIT_AUTHOR_EMAIL", Value: authorEmail},
+		corev1.EnvVar{Name: "GIT_COMMITTER_EMAIL", Value: authorEmail},
 	)
 	return env
 }

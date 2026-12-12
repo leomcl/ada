@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,7 +17,7 @@ const (
 	GatewayLastWakeAnnotation = "ada.io/last-wake"
 	DefaultTokenTTL           = 12 * time.Hour
 
-	defaultBaseImage        = "ada-base:latest"
+	defaultBaseImage        = "ghcr.io/leomcl/ada-base:latest"
 	defaultGatewayURL       = "http://ada-gateway.ada-system.svc:8080"
 	defaultRuntimeClassName = "gvisor"
 	defaultAccessMode       = "tty"
@@ -27,6 +28,10 @@ const (
 
 type Config struct {
 	Repo             string          `json:"repo"`
+	Branch           string          `json:"branch,omitempty"`
+	WIPRef           string          `json:"-"`
+	GitAuthorName    string          `json:"-"`
+	GitAuthorEmail   string          `json:"-"`
 	SandboxName      string          `json:"sandboxName,omitempty"`
 	Access           string          `json:"access"`
 	Harness          string          `json:"harness"`
@@ -60,6 +65,10 @@ func Defaults() Config {
 
 func (c *Config) normalize() {
 	c.Repo = strings.TrimSuffix(strings.TrimSpace(c.Repo), ".git")
+	c.Branch = strings.TrimSpace(c.Branch)
+	c.WIPRef = strings.TrimSpace(c.WIPRef)
+	c.GitAuthorName = strings.TrimSpace(c.GitAuthorName)
+	c.GitAuthorEmail = strings.TrimSpace(c.GitAuthorEmail)
 	c.GatewayURL = strings.TrimRight(c.GatewayURL, "/")
 	c.CPU = strings.TrimSpace(c.CPU)
 	c.Memory = strings.TrimSpace(c.Memory)
@@ -74,6 +83,9 @@ func (c Config) Validate() error {
 func (c Config) validate() error {
 	if !ValidRepo(c.Repo) {
 		return fmt.Errorf("invalid repo %q (expected owner/repo)", c.Repo)
+	}
+	if c.Branch != "" && strings.IndexFunc(c.Branch, unicode.IsSpace) >= 0 {
+		return fmt.Errorf("invalid branch %q (must not contain whitespace)", c.Branch)
 	}
 	if !validAccessMode(c.Access) {
 		return fmt.Errorf("invalid access mode %q (expected rex, tty, or headless)", c.Access)
