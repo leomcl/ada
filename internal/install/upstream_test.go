@@ -92,11 +92,11 @@ func TestLoadAgentSandboxObjectsVerifiesSHA256AndPatchesController(t *testing.T)
 		t.Fatalf("expected spot nodeSelector, got %+v", deploy.Spec.Template.Spec.NodeSelector)
 	}
 	res := deploy.Spec.Template.Spec.Containers[0].Resources
-	if got := res.Requests.Cpu().String(); got != "100m" {
-		t.Fatalf("expected controller cpu=100m, got %s", got)
+	if got := res.Requests.Cpu().String(); got != "50m" {
+		t.Fatalf("expected controller cpu=50m, got %s", got)
 	}
-	if got := res.Requests.Memory().String(); got != "256Mi" {
-		t.Fatalf("expected controller memory=256Mi, got %s", got)
+	if got := res.Requests.Memory().String(); got != "128Mi" {
+		t.Fatalf("expected controller memory=128Mi, got %s", got)
 	}
 }
 
