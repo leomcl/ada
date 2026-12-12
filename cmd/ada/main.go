@@ -19,7 +19,7 @@ import (
 
 const (
 	tokenUsage = "usage: ada token <owner/repo> [--ttl 12h] [--jti <sandbox-name>]  (key from ADA_SIGNING_KEY)"
-	upUsage    = "usage: ada up [owner/repo] [--access rex|tty|headless] [--harness opencode|claude|agy|\"\"] [--image <image>] [--namespace <ns>] [--system-namespace <ns>] [--gateway <url>] [--runtime-class <name>] [--cpu 2] [--memory 4Gi] [--ephemeral-storage 10Gi] [--spot] [--ttl 12h] [--tailscale-authkey <key>] [--wait=true] [--no-connect]"
+	upUsage    = "usage: ada up [owner/repo] [--branch <branch>] [--no-wip] [--no-exit-prompt] [--access rex|tty|headless] [--harness opencode|claude|agy|\"\"] [--image <image>] [--namespace <ns>] [--system-namespace <ns>] [--gateway <url>] [--runtime-class <name>] [--cpu 2] [--memory 4Gi] [--ephemeral-storage 10Gi] [--spot] [--ttl 12h] [--tailscale-authkey <key>] [--wait=true] [--no-connect]"
 	lsUsage    = "usage: ada ls [--namespace <ns>]"
 	downUsage  = "usage: ada down <name> [--namespace <ns>]"
 	sshUsage   = "usage: ada ssh <name> [--namespace <ns>] [-- command...]  (runs kubectl exec)"
@@ -86,13 +86,16 @@ func printRootUsage(w io.Writer) {
 }
 
 type upOptions struct {
-	Wait      bool
-	NoConnect bool
+	Wait         bool
+	NoConnect    bool
+	NoWIP        bool
+	NoExitPrompt bool
 }
 
 func newUpFlags(cfg *sandbox.Config) (*flag.FlagSet, *upOptions) {
 	opts := &upOptions{}
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
+	fs.StringVar(&cfg.Branch, "branch", cfg.Branch, "git branch to check out in sandbox")
 	fs.StringVar(&cfg.Access, "access", cfg.Access, "access mode: rex, tty, or headless")
 	fs.StringVar(&cfg.Harness, "harness", cfg.Harness, "coding harness: opencode, claude, agy, or empty")
 	fs.StringVar(&cfg.Image, "image", cfg.Image, "sandbox container image")
@@ -108,6 +111,8 @@ func newUpFlags(cfg *sandbox.Config) (*flag.FlagSet, *upOptions) {
 	fs.StringVar(&cfg.TailscaleAuthKey, "tailscale-authkey", os.Getenv("TS_AUTHKEY"), "Tailscale auth key")
 	fs.BoolVar(&opts.Wait, "wait", true, "wait for sandbox readiness")
 	fs.BoolVar(&opts.NoConnect, "no-connect", false, "do not attach after creation")
+	fs.BoolVar(&opts.NoWIP, "no-wip", false, "skip pushing uncommitted or unpushed local changes as a WIP snapshot")
+	fs.BoolVar(&opts.NoExitPrompt, "no-exit-prompt", false, "do not prompt to tear down sandbox after interactive session exits")
 	return fs, opts
 }
 
@@ -128,11 +133,83 @@ func runUp(ctx context.Context, args []string) error {
 	if len(pos) == 1 {
 		cfg.Repo = pos[0]
 	}
-	if strings.TrimSpace(cfg.Repo) == "" {
-		return usageError{"ada up: repo is required via argument or ada.yaml\n" + upUsage}
+
+	localGit, err := detectLocalGitContext(ctx, ".")
+	if err != nil {
+		return err
 	}
+	if strings.TrimSpace(cfg.Repo) == "" && localGit != nil && localGit.Repo != "" {
+		cfg.Repo = localGit.Repo
+	}
+	if strings.TrimSpace(cfg.Repo) == "" {
+		return usageError{"ada up: repo is required via argument, ada.yaml, or local git origin\n" + upUsage}
+	}
+
+	explicitBranch := strings.TrimSpace(cfg.Branch)
+	matchingLocalGit := localGit != nil && localGit.matchesRepo(cfg.Repo)
+	var localWIP wipStatus
+	if matchingLocalGit {
+		if cfg.GitAuthorName == "" {
+			cfg.GitAuthorName = localGit.AuthorName
+		}
+		if cfg.GitAuthorEmail == "" {
+			cfg.GitAuthorEmail = localGit.AuthorEmail
+		}
+		if !opts.NoWIP && (explicitBranch == "" || explicitBranch == localGit.Branch) {
+			localWIP, err = detectWIPStatus(ctx, localGit.TopLevel, localGit.Branch)
+			if err != nil {
+				return err
+			}
+		}
+		if explicitBranch == "" && localGit.Branch != "" && (localWIP.needsSnapshot() || remoteBranchExists(ctx, localGit.TopLevel, localGit.Branch)) {
+			cfg.Branch = localGit.Branch
+		}
+	}
+
+	if cfg.SandboxName == "" {
+		cfg.SandboxName, err = sandbox.GenerateName(cfg.Repo)
+		if err != nil {
+			return err
+		}
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return err
+	}
+
+	initialSpinnerMsg := fmt.Sprintf("Starting cloud sandbox %s...", cfg.SandboxName)
+	if localWIP.needsSnapshot() {
+		if localWIP.Dirty {
+			untracked, err := listUntrackedFiles(ctx, localGit.TopLevel)
+			if err != nil {
+				return err
+			}
+			if notice := formatUntrackedNotice(untracked); notice != "" {
+				fmt.Fprintln(os.Stderr, notice)
+			}
+		}
+		initialSpinnerMsg = fmt.Sprintf("Pushing local WIP snapshot for %s...", cfg.SandboxName)
+	}
+
+	sandboxCreated := false
+	defer func() {
+		if !sandboxCreated && cfg.WIPRef != "" && localGit != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			_ = deleteRemoteRef(cleanupCtx, localGit.TopLevel, cfg.WIPRef)
+		}
+	}()
+
+	sp := startSpinner(os.Stderr, initialSpinnerMsg)
+	defer sp.Stop()
+
+	if localWIP.needsSnapshot() {
+		wipRef, err := pushWIPSnapshot(ctx, localGit.TopLevel, cfg.SandboxName, localWIP.Dirty)
+		if err != nil {
+			return err
+		}
+		cfg.WIPRef = wipRef
+		sp.Update(fmt.Sprintf("Starting cloud sandbox %s...", cfg.SandboxName))
 	}
 
 	client, err := sandbox.NewClient()
@@ -148,30 +225,39 @@ func runUp(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("created sandbox %s in %s (repo=%s access=%s)\n", sb.Name, sb.Namespace, sandbox.Repo(sb), cfg.Access)
+	sandboxCreated = true
 
 	if !opts.Wait {
+		sp.Stop()
+		fmt.Printf("created sandbox %s in %s (repo=%s access=%s)\n", sb.Name, sb.Namespace, sandbox.Repo(sb), cfg.Access)
 		return nil
 	}
 
+	sp.Update(fmt.Sprintf("Waiting for sandbox %s readiness...", sb.Name))
 	waitCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	readySandbox, err := client.WaitReady(waitCtx, sb.Namespace, sb.Name)
 	cancel()
 	if err != nil {
 		return err
 	}
-	fmt.Printf("sandbox %s is ready\n", readySandbox.Name)
+	sp.Stop()
 
 	if opts.NoConnect {
+		fmt.Printf("sandbox %s is ready in %s (repo=%s access=%s)\n", readySandbox.Name, readySandbox.Namespace, sandbox.Repo(readySandbox), cfg.Access)
 		return nil
 	}
 
 	switch cfg.Access {
 	case "tty":
-		return connectTTY(ctx, readySandbox.Namespace, sandbox.PodName(readySandbox), cfg.Harness)
+		connectErr := connectTTY(ctx, readySandbox.Namespace, sandbox.PodName(readySandbox), cfg.Harness)
+		if isTerminal(os.Stdin) && !opts.NoExitPrompt {
+			return handleInteractiveExit(ctx, client, readySandbox.Namespace, readySandbox.Name, connectErr, os.Stdin, os.Stderr)
+		}
+		return connectErr
 	case "rex":
 		return connectRex(ctx, readySandbox.Namespace, sandbox.PodName(readySandbox), readySandbox.Name, cfg.Harness)
 	default:
+		fmt.Printf("sandbox %s is ready in %s (repo=%s access=%s)\n", readySandbox.Name, readySandbox.Namespace, sandbox.Repo(readySandbox), cfg.Access)
 		return nil
 	}
 }

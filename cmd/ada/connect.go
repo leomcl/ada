@@ -1,15 +1,21 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/wait"
+
+	"github.com/leomcl/ada/internal/sandbox"
 )
 
 func defaultShellCommand(harness string, command ...string) []string {
@@ -31,7 +37,7 @@ func kubectlExecArgs(namespace, podName, harness string, tty bool, command ...st
 	if namespace != "" {
 		args = append(args, "-n", namespace)
 	}
-	args = append(args, podName, "--")
+	args = append(args, podName, "-c", "sandbox", "--")
 	return append(args, defaultShellCommand(harness, command...)...)
 }
 
@@ -103,4 +109,72 @@ func rexSessionsEmpty(raw []byte) bool {
 		return false
 	}
 	return resp.Sessions != nil && len(resp.Sessions) == 0
+}
+
+type sandboxTeardownClient interface {
+	Get(ctx context.Context, namespace, name string) (*sandbox.Sandbox, error)
+	Delete(ctx context.Context, namespace, name string) error
+}
+
+func handleInteractiveExit(
+	ctx context.Context,
+	client sandboxTeardownClient,
+	namespace, sandboxName string,
+	connectErr error,
+	in io.Reader,
+	out io.Writer,
+) error {
+	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+
+	sb, err := client.Get(checkCtx, namespace, sandboxName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			fmt.Fprintf(out, "Sandbox %s is already torn down.\n", sandboxName)
+			return nil
+		}
+		if connectErr != nil {
+			return connectErr
+		}
+		return err
+	}
+	if sb != nil && sb.DeletionTimestamp != nil {
+		fmt.Fprintf(out, "Sandbox %s is already tearing down.\n", sandboxName)
+		return nil
+	}
+
+	fmt.Fprintf(out, "Session exited on %s. Tear down cloud sandbox now? [Y/n]: ", sandboxName)
+	reader := bufio.NewReader(in)
+	line, readErr := reader.ReadString('\n')
+	if readErr != nil && (!errors.Is(readErr, io.EOF) || line == "") {
+		if errors.Is(readErr, io.EOF) {
+			fmt.Fprintf(out, "\nSandbox %s left running. Run: ada down %s\n", sandboxName, sandboxName)
+			return connectErr
+		}
+		if connectErr != nil {
+			return connectErr
+		}
+		return fmt.Errorf("read teardown response: %w", readErr)
+	}
+
+	answer := strings.ToLower(strings.TrimSpace(line))
+	if answer == "" || answer == "y" || answer == "yes" {
+		delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer delCancel()
+		if err := client.Delete(delCtx, namespace, sandboxName); err != nil {
+			if apierrors.IsNotFound(err) {
+				fmt.Fprintf(out, "Sandbox %s is already torn down.\n", sandboxName)
+				return nil
+			}
+			if connectErr != nil {
+				return connectErr
+			}
+			return err
+		}
+		fmt.Fprintf(out, "Deleted sandbox %s.\n", sandboxName)
+		return connectErr
+	}
+
+	fmt.Fprintf(out, "Sandbox %s left running. Run: ada down %s\n", sandboxName, sandboxName)
+	return connectErr
 }
