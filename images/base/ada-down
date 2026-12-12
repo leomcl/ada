@@ -1,0 +1,15 @@
+#!/usr/bin/env sh
+set -eu
+
+if [ -z "${ADA_TOKEN:-}" ]; then
+	echo "ada-down: ADA_TOKEN is required" >&2
+	exit 1
+fi
+
+gateway="${ADA_GATEWAY:-http://ada-gateway.ada-system.svc:8080}"
+
+curl -fsSL -X DELETE \
+	-H "Authorization: Bearer $ADA_TOKEN" \
+	"${gateway%/}/sandbox/self" >/dev/null
+
+echo "Requested teardown of sandbox ${ADA_SANDBOX_NAME:-self}."
