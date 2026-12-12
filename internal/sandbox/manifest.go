@@ -110,6 +110,12 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 	podSpec := corev1.PodSpec{
 		AutomountServiceAccountToken: ptr.To(false),
 		RestartPolicy:                corev1.RestartPolicyNever,
+		SecurityContext: &corev1.PodSecurityContext{
+			RunAsNonRoot: ptr.To(true),
+			RunAsUser:    ptr.To[int64](1000),
+			RunAsGroup:   ptr.To[int64](1000),
+			FSGroup:      ptr.To[int64](1000),
+		},
 		Containers: []corev1.Container{
 			{
 				Name:       "sandbox",
@@ -202,6 +208,12 @@ func buildEnv(cfg Config, sandboxName string) []corev1.EnvVar {
 		corev1.EnvVar{Name: "ADA_SANDBOX_NAME", Value: sandboxName},
 		corev1.EnvVar{Name: "ACCESS", Value: cfg.Access},
 	)
+	if cfg.Branch != "" {
+		env = append(env, corev1.EnvVar{Name: "ADA_BRANCH", Value: cfg.Branch})
+	}
+	if cfg.WIPRef != "" {
+		env = append(env, corev1.EnvVar{Name: "ADA_WIP_REF", Value: cfg.WIPRef})
+	}
 	if cfg.Harness != "" {
 		env = append(env, corev1.EnvVar{Name: "HARNESS", Value: cfg.Harness})
 	}
@@ -211,7 +223,24 @@ func buildEnv(cfg Config, sandboxName string) []corev1.EnvVar {
 		corev1.EnvVar{Name: "ANTHROPIC_BASE_URL", Value: cfg.GatewayURL + "/anthropic"},
 		corev1.EnvVar{Name: "GEMINI_API_BASE_URL", Value: cfg.GatewayURL + "/google"},
 		corev1.EnvVar{Name: "GOOGLE_GEMINI_BASE_URL", Value: cfg.GatewayURL + "/google"},
+		corev1.EnvVar{Name: "GIT_CONFIG_COUNT", Value: "2"},
+		corev1.EnvVar{Name: "GIT_CONFIG_KEY_0", Value: fmt.Sprintf("url.%s/github/.insteadOf", cfg.GatewayURL)},
+		corev1.EnvVar{Name: "GIT_CONFIG_VALUE_0", Value: "https://github.com/"},
+		corev1.EnvVar{Name: "GIT_CONFIG_KEY_1", Value: "credential.helper"},
+		corev1.EnvVar{Name: "GIT_CONFIG_VALUE_1", Value: "!f() { echo username=x-access-token; echo password=$ADA_TOKEN; }; f"},
 	)
+	if cfg.GitAuthorName != "" {
+		env = append(env,
+			corev1.EnvVar{Name: "GIT_AUTHOR_NAME", Value: cfg.GitAuthorName},
+			corev1.EnvVar{Name: "GIT_COMMITTER_NAME", Value: cfg.GitAuthorName},
+		)
+	}
+	if cfg.GitAuthorEmail != "" {
+		env = append(env,
+			corev1.EnvVar{Name: "GIT_AUTHOR_EMAIL", Value: cfg.GitAuthorEmail},
+			corev1.EnvVar{Name: "GIT_COMMITTER_EMAIL", Value: cfg.GitAuthorEmail},
+		)
+	}
 	return env
 }
 

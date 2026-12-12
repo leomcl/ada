@@ -27,6 +27,10 @@ const (
 
 type Config struct {
 	Repo             string          `json:"repo"`
+	Branch           string          `json:"branch,omitempty"`
+	WIPRef           string          `json:"-"`
+	GitAuthorName    string          `json:"-"`
+	GitAuthorEmail   string          `json:"-"`
 	SandboxName      string          `json:"sandboxName,omitempty"`
 	Access           string          `json:"access"`
 	Harness          string          `json:"harness"`
@@ -60,6 +64,10 @@ func Defaults() Config {
 
 func (c *Config) normalize() {
 	c.Repo = strings.TrimSuffix(strings.TrimSpace(c.Repo), ".git")
+	c.Branch = strings.TrimSpace(c.Branch)
+	c.WIPRef = strings.TrimSpace(c.WIPRef)
+	c.GitAuthorName = strings.TrimSpace(c.GitAuthorName)
+	c.GitAuthorEmail = strings.TrimSpace(c.GitAuthorEmail)
 	c.GatewayURL = strings.TrimRight(c.GatewayURL, "/")
 	c.CPU = strings.TrimSpace(c.CPU)
 	c.Memory = strings.TrimSpace(c.Memory)

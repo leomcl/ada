@@ -117,6 +117,10 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 
 	cfg := Defaults()
 	cfg.Repo = "leomcl/better-branch.git"
+	cfg.Branch = "feature/ux"
+	cfg.WIPRef = "refs/heads/ada/wip-test"
+	cfg.GitAuthorName = "Ada Developer"
+	cfg.GitAuthorEmail = "ada@example.com"
 	cfg.Access = "rex"
 	cfg.Harness = "claude"
 	cfg.Spot = true
@@ -165,6 +169,13 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 	}
 	if podSpec.AutomountServiceAccountToken == nil || *podSpec.AutomountServiceAccountToken {
 		t.Fatalf("expected automountServiceAccountToken=false, got %v", podSpec.AutomountServiceAccountToken)
+	}
+	if podSpec.SecurityContext == nil ||
+		podSpec.SecurityContext.RunAsNonRoot == nil || !*podSpec.SecurityContext.RunAsNonRoot ||
+		podSpec.SecurityContext.RunAsUser == nil || *podSpec.SecurityContext.RunAsUser != 1000 ||
+		podSpec.SecurityContext.RunAsGroup == nil || *podSpec.SecurityContext.RunAsGroup != 1000 ||
+		podSpec.SecurityContext.FSGroup == nil || *podSpec.SecurityContext.FSGroup != 1000 {
+		t.Fatalf("unexpected pod SecurityContext: %+v", podSpec.SecurityContext)
 	}
 	if podSpec.NodeSelector[gkeSpotNodeSelectorKey] != "true" {
 		t.Fatalf("expected spot nodeSelector, got %+v", podSpec.NodeSelector)
@@ -233,6 +244,8 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 
 	wantPlain := map[string]string{
 		"ADA_REPO":               "leomcl/better-branch",
+		"ADA_BRANCH":             "feature/ux",
+		"ADA_WIP_REF":            "refs/heads/ada/wip-test",
 		"ADA_SANDBOX_NAME":       sb.Name,
 		"ACCESS":                 "rex",
 		"HARNESS":                "claude",
@@ -241,6 +254,15 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 		"ANTHROPIC_BASE_URL":     defaultGatewayURL + "/anthropic",
 		"GEMINI_API_BASE_URL":    defaultGatewayURL + "/google",
 		"GOOGLE_GEMINI_BASE_URL": defaultGatewayURL + "/google",
+		"GIT_CONFIG_COUNT":       "2",
+		"GIT_CONFIG_KEY_0":       "url." + defaultGatewayURL + "/github/.insteadOf",
+		"GIT_CONFIG_VALUE_0":     "https://github.com/",
+		"GIT_CONFIG_KEY_1":       "credential.helper",
+		"GIT_CONFIG_VALUE_1":     "!f() { echo username=x-access-token; echo password=$ADA_TOKEN; }; f",
+		"GIT_AUTHOR_NAME":        "Ada Developer",
+		"GIT_COMMITTER_NAME":     "Ada Developer",
+		"GIT_AUTHOR_EMAIL":       "ada@example.com",
+		"GIT_COMMITTER_EMAIL":    "ada@example.com",
 	}
 	for k, wantVal := range wantPlain {
 		if got := envMap[k].Value; got != wantVal {
@@ -269,9 +291,18 @@ func TestCreateWithoutTailscaleCreatesNoSecrets(t *testing.T) {
 	if len(secrets.Items) != 0 {
 		t.Fatalf("expected 0 secrets created by CLI, got %d", len(secrets.Items))
 	}
+	forbiddenWhenEmpty := map[string]bool{
+		"TS_AUTHKEY":          true,
+		"ADA_BRANCH":          true,
+		"ADA_WIP_REF":         true,
+		"GIT_AUTHOR_NAME":     true,
+		"GIT_COMMITTER_NAME":  true,
+		"GIT_AUTHOR_EMAIL":    true,
+		"GIT_COMMITTER_EMAIL": true,
+	}
 	for _, ev := range sb.Spec.PodTemplate.Spec.Containers[0].Env {
-		if ev.Name == "TS_AUTHKEY" {
-			t.Fatal("TS_AUTHKEY must not be set when TailscaleAuthKey is empty")
+		if forbiddenWhenEmpty[ev.Name] {
+			t.Fatalf("%s must not be set when config field is empty", ev.Name)
 		}
 	}
 }
