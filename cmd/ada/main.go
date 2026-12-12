@@ -53,6 +53,10 @@ func main() {
 		err = runInstall(ctx, os.Args[2:])
 	case "uninstall":
 		err = runUninstall(ctx, os.Args[2:])
+	case "login":
+		err = runLogin(ctx, os.Args[2:])
+	case "doctor":
+		err = runDoctor(ctx, os.Args[2:])
 	case "version":
 		err = runVersion(os.Args[2:])
 	case "up":
@@ -88,7 +92,7 @@ func main() {
 
 func printRootUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage: ada <command> [args]")
-	fmt.Fprintln(w, "commands: install, uninstall, version, up, ls, down, ssh, rex, token")
+	fmt.Fprintln(w, "commands: install, uninstall, login, doctor, version, up, ls, down, ssh, rex, token")
 }
 
 type upOptions struct {
