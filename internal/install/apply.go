@@ -33,11 +33,12 @@ type ApplyOptions struct {
 }
 
 type ApplyResult struct {
-	Applied          []string
-	Secrets          SecretResult
-	ConfigSHA        string
-	GatewayReplicas  int32
-	GatewayImage     string
+	Applied                 []string
+	DryRunMissingNamespaces map[string]int
+	Secrets                 SecretResult
+	ConfigSHA               string
+	GatewayReplicas         int32
+	GatewayImage            string
 }
 
 func NewApplier() (*Applier, error) {
@@ -121,12 +122,30 @@ func (a *Applier) Apply(ctx context.Context, cfg Config, opts ApplyOptions) (*Ap
 		}
 	}
 
-	result := &ApplyResult{
-		ConfigSHA:    rendered.ConfigSHA,
-		GatewayImage: cfg.ResolvedGatewayImage(),
+	var missingNamespaces map[string]bool
+	var missingCounts map[string]int
+	if opts.DryRun {
+		targetNamespaces := []string{cfg.WorkloadsNamespace, cfg.SystemNamespace}
+		if !cfg.SkipController {
+			targetNamespaces = append(targetNamespaces, AgentSandboxSystemNamespace)
+		}
+		missingNamespaces = make(map[string]bool)
+		missingCounts = make(map[string]int)
+		for _, ns := range targetNamespaces {
+			if _, err := a.Kube.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{}); err != nil {
+				if apierrors.IsNotFound(err) {
+					missingNamespaces[ns] = true
+					continue
+				}
+				return nil, fmt.Errorf("get namespace %s: %w", ns, err)
+			}
+		}
 	}
-	if preserveReplicas != nil {
-		result.GatewayReplicas = *preserveReplicas
+
+	result := &ApplyResult{
+		ConfigSHA:       rendered.ConfigSHA,
+		GatewayReplicas: rendered.GatewayReplicas,
+		GatewayImage:    cfg.ResolvedGatewayImage(),
 	}
 
 	for _, obj := range bootstrap {
@@ -136,23 +155,39 @@ func (a *Applier) Apply(ctx context.Context, cfg Config, opts ApplyOptions) (*Ap
 		result.Applied = append(result.Applied, formatObjectRef(obj))
 	}
 
-	secretResult, err := EnsureSecrets(ctx, a.Kube, SecretOptions{
-		SystemNamespace: cfg.SystemNamespace,
-		CLIProxyEnabled: cfg.Gateway.CLIProxy.Enabled,
-		GitHubPAT:       opts.GitHubPAT,
-		DryRun:          opts.DryRun,
-		ResolvePAT:      opts.ResolvePAT,
-	})
-	if err != nil {
-		return nil, err
+	if opts.DryRun && missingNamespaces[cfg.SystemNamespace] {
+		missingCounts[cfg.SystemNamespace] += 2
+		result.Secrets = SecretResult{
+			SigningKeyAction:     "skipped (namespace not yet created)",
+			GatewaySecretsAction: "skipped (namespace not yet created)",
+		}
+	} else {
+		secretResult, err := EnsureSecrets(ctx, a.Kube, SecretOptions{
+			SystemNamespace: cfg.SystemNamespace,
+			CLIProxyEnabled: cfg.Gateway.CLIProxy.Enabled,
+			GitHubPAT:       opts.GitHubPAT,
+			DryRun:          opts.DryRun,
+			ResolvePAT:      opts.ResolvePAT,
+		})
+		if err != nil {
+			return nil, err
+		}
+		result.Secrets = secretResult
 	}
-	result.Secrets = secretResult
 
 	for _, obj := range remaining {
+		if ns := obj.GetNamespace(); opts.DryRun && ns != "" && missingNamespaces[ns] {
+			missingCounts[ns]++
+			continue
+		}
 		if err := a.applyObject(ctx, obj, opts.DryRun); err != nil {
 			return nil, err
 		}
 		result.Applied = append(result.Applied, formatObjectRef(obj))
+	}
+
+	if len(missingCounts) > 0 {
+		result.DryRunMissingNamespaces = missingCounts
 	}
 
 	return result, nil

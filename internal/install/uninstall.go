@@ -58,12 +58,12 @@ func (a *Applier) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 
 	if opts.IncludeController {
 		targets = append(targets,
+			resourceTarget{gvk: schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}, name: AgentSandboxCRDName},
 			resourceTarget{gvk: schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, namespace: AgentSandboxSystemNamespace, name: AgentSandboxControllerName},
 			resourceTarget{gvk: schema.GroupVersionKind{Version: "v1", Kind: "Service"}, namespace: AgentSandboxSystemNamespace, name: AgentSandboxControllerName},
 			resourceTarget{gvk: schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRoleBinding"}, name: AgentSandboxControllerName},
 			resourceTarget{gvk: schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"}, name: AgentSandboxControllerName},
 			resourceTarget{gvk: schema.GroupVersionKind{Version: "v1", Kind: "ServiceAccount"}, namespace: AgentSandboxSystemNamespace, name: AgentSandboxControllerName},
-			resourceTarget{gvk: schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}, name: AgentSandboxCRDName},
 			resourceTarget{gvk: schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}, name: AgentSandboxSystemNamespace},
 		)
 	}

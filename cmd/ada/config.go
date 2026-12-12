@@ -24,24 +24,24 @@ type adaConfig struct {
 
 type adaFileSchema struct {
 	sandbox.Config
-	TailscaleAuthKey any              `json:"tailscaleAuthKey,omitempty"`
-	Gateway          gateway.Settings `json:"gateway,omitempty"`
-	Install          install.Config   `json:"install,omitempty"`
+	Gateway gateway.Settings `json:"gateway,omitempty"`
+	Install install.Config   `json:"install,omitempty"`
 }
 
 var forbiddenSecretKeys = map[string]bool{
-	"secrets":         true,
-	"signingkey":      true,
-	"githubpat":       true,
-	"openaiapikey":    true,
-	"anthropicapikey": true,
-	"geminiapikey":    true,
-	"googleapikey":    true,
-	"cliproxyapikey":  true,
-	"apikey":          true,
-	"apikeys":         true,
-	"secretkey":       true,
-	"password":        true,
+	"secrets":          true,
+	"signingkey":       true,
+	"githubpat":        true,
+	"tailscaleauthkey": true,
+	"openaiapikey":     true,
+	"anthropicapikey":  true,
+	"geminiapikey":     true,
+	"googleapikey":     true,
+	"cliproxyapikey":   true,
+	"apikey":           true,
+	"apikeys":          true,
+	"secretkey":        true,
+	"password":         true,
 }
 
 func loadConfig() (sandbox.Config, error) {
@@ -127,21 +127,27 @@ func rejectSecretFields(data []byte) error {
 }
 
 func scanForSecretKeys(node any, prefix string) error {
-	m, ok := node.(map[string]any)
-	if !ok {
-		return nil
-	}
-	for k, v := range m {
-		path := k
-		if prefix != "" {
-			path = prefix + "." + k
+	switch n := node.(type) {
+	case map[string]any:
+		for k, v := range n {
+			path := k
+			if prefix != "" {
+				path = prefix + "." + k
+			}
+			norm := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(k))
+			if forbiddenSecretKeys[norm] {
+				return fmt.Errorf("secret field %q is not allowed in ada.yaml; store secrets in Kubernetes via `ada install` or `ada login`", path)
+			}
+			if err := scanForSecretKeys(v, path); err != nil {
+				return err
+			}
 		}
-		norm := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(k))
-		if forbiddenSecretKeys[norm] {
-			return fmt.Errorf("secret field %q is not allowed in ada.yaml; store secrets in Kubernetes via `ada install` or `ada login`", path)
-		}
-		if err := scanForSecretKeys(v, path); err != nil {
-			return err
+	case []any:
+		for i, item := range n {
+			path := fmt.Sprintf("%s[%d]", prefix, i)
+			if err := scanForSecretKeys(item, path); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

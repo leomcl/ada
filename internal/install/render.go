@@ -28,9 +28,10 @@ type RenderOptions struct {
 }
 
 type RenderedManifests struct {
-	Objects     []*unstructured.Unstructured
-	GatewayYAML string
-	ConfigSHA   string
+	Objects         []*unstructured.Unstructured
+	GatewayYAML     string
+	ConfigSHA       string
+	GatewayReplicas int32
 }
 
 type adaTemplateData struct {
@@ -65,6 +66,9 @@ func Render(cfg Config, opts RenderOptions) (*RenderedManifests, error) {
 	configSHA := hex.EncodeToString(sum[:])
 
 	replicas := int32(0)
+	if !cfg.Gateway.ScaleToZero.Enabled {
+		replicas = 1
+	}
 	if opts.PreserveReplicas != nil {
 		replicas = *opts.PreserveReplicas
 	}
@@ -111,9 +115,10 @@ func Render(cfg Config, opts RenderOptions) (*RenderedManifests, error) {
 	objects = append(objects, adaObjects...)
 
 	return &RenderedManifests{
-		Objects:     objects,
-		GatewayYAML: gatewayYAML,
-		ConfigSHA:   configSHA,
+		Objects:         objects,
+		GatewayYAML:     gatewayYAML,
+		ConfigSHA:       configSHA,
+		GatewayReplicas: replicas,
 	}, nil
 }
 

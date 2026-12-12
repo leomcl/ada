@@ -1,6 +1,7 @@
 package install
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +75,12 @@ func TestRenderDefaultStateless(t *testing.T) {
 	if deploy.Spec.Replicas == nil || *deploy.Spec.Replicas != 0 {
 		t.Fatalf("expected initial replicas=0, got %v", deploy.Spec.Replicas)
 	}
+	if rendered.GatewayReplicas != 0 {
+		t.Fatalf("expected rendered GatewayReplicas=0, got %d", rendered.GatewayReplicas)
+	}
+	if deploy.Spec.Strategy.Type != appsv1.RollingUpdateDeploymentStrategyType {
+		t.Fatalf("expected RollingUpdate strategy without cliproxy, got %q", deploy.Spec.Strategy.Type)
+	}
 	if deploy.Annotations[VersionAnnotation] != "v0.2.0" {
 		t.Fatalf("expected version annotation v0.2.0, got %q", deploy.Annotations[VersionAnnotation])
 	}
@@ -127,10 +134,109 @@ func TestRenderCLIProxyEnabledAndConfigSHAChange(t *testing.T) {
 	if deploy.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
 		t.Fatalf("expected Recreate strategy with cliproxy PVC, got %q", deploy.Spec.Strategy.Type)
 	}
+	stratMap, found, err := unstructured.NestedMap(deployObj.Object, "spec", "strategy")
+	if err != nil || !found {
+		t.Fatalf("expected spec.strategy map, found=%v err=%v", found, err)
+	}
+	if ru, exists := stratMap["rollingUpdate"]; !exists || ru != nil {
+		t.Fatalf("expected spec.strategy.rollingUpdate to be explicitly nil for SSA Recreate toggle, got exists=%v val=%#v", exists, ru)
+	}
 	if len(deploy.Spec.Template.Spec.Containers) != 2 {
 		t.Fatalf("expected 2 containers with cliproxy, got %d", len(deploy.Spec.Template.Spec.Containers))
 	}
 	if deploy.Spec.Template.Spec.Containers[1].Image != CLIProxyImage {
 		t.Fatalf("expected pinned cliproxy image %q, got %q", CLIProxyImage, deploy.Spec.Template.Spec.Containers[1].Image)
 	}
+}
+
+func TestRenderScaleToZeroDisabledStartsAtOneReplica(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Gateway.ScaleToZero.Enabled = false
+
+	rendered, err := Render(cfg, RenderOptions{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if rendered.GatewayReplicas != 1 {
+		t.Fatalf("expected rendered GatewayReplicas=1, got %d", rendered.GatewayReplicas)
+	}
+	var deploy appsv1.Deployment
+	deployObj := findObject(t, rendered.Objects, "Deployment", DefaultSystemNamespace, sandbox.DefaultGatewayDeployment)
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(deployObj.Object, &deploy); err != nil {
+		t.Fatalf("convert Deployment: %v", err)
+	}
+	if deploy.Spec.Replicas == nil || *deploy.Spec.Replicas != 1 {
+		t.Fatalf("expected replicas=1 when scaleToZero is disabled, got %v", deploy.Spec.Replicas)
+	}
+
+	preserved, err := Render(cfg, RenderOptions{PreserveReplicas: ptr.To(int32(0))})
+	if err != nil {
+		t.Fatalf("Render preserved: %v", err)
+	}
+	if preserved.GatewayReplicas != 0 {
+		t.Fatalf("expected preserved replicas=0 to override default, got %d", preserved.GatewayReplicas)
+	}
+}
+
+func TestRenderQuotesNumericVersionAsString(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CLIVersion = "1.0"
+
+	rendered, err := Render(cfg, RenderOptions{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+
+	deployObj := findObject(t, rendered.Objects, "Deployment", DefaultSystemNamespace, sandbox.DefaultGatewayDeployment)
+	rawAnnotations, found, err := unstructured.NestedMap(deployObj.Object, "metadata", "annotations")
+	if err != nil || !found {
+		t.Fatalf("expected metadata.annotations map, found=%v err=%v", found, err)
+	}
+	verAnn, ok := rawAnnotations[VersionAnnotation].(string)
+	if !ok || verAnn != "1.0" {
+		t.Fatalf("expected annotation %s to be string \"1.0\", got %T (%#v)", VersionAnnotation, rawAnnotations[VersionAnnotation], rawAnnotations[VersionAnnotation])
+	}
+	rawLabels, found, err := unstructured.NestedMap(deployObj.Object, "metadata", "labels")
+	if err != nil || !found {
+		t.Fatalf("expected metadata.labels map, found=%v err=%v", found, err)
+	}
+	verLabel, ok := rawLabels[VersionAnnotation].(string)
+	if !ok || verLabel != "1.0" {
+		t.Fatalf("expected label %s to be string \"1.0\", got %T (%#v)", VersionAnnotation, rawLabels[VersionAnnotation], rawLabels[VersionAnnotation])
+	}
+}
+
+func TestConfigValidationNamespacesAndMaxSandboxes(t *testing.T) {
+	t.Run("invalid workloads namespace", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.WorkloadsNamespace = "Invalid_NS"
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "workloadsNamespace") {
+			t.Fatalf("expected workloadsNamespace validation error, got %v", err)
+		}
+	})
+
+	t.Run("invalid system namespace", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.SystemNamespace = "-bad-ns"
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "systemNamespace") {
+			t.Fatalf("expected systemNamespace validation error, got %v", err)
+		}
+	})
+
+	t.Run("identical namespaces rejected", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.WorkloadsNamespace = "shared-ns"
+		cfg.SystemNamespace = "shared-ns"
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "must be different") {
+			t.Fatalf("expected duplicate namespace error, got %v", err)
+		}
+	})
+
+	t.Run("explicit zero maxSandboxes rejected", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.MaxSandboxes = 0
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "maxSandboxes") {
+			t.Fatalf("expected maxSandboxes validation error, got %v", err)
+		}
+	})
 }

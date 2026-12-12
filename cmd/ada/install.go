@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -37,7 +38,7 @@ func runInstall(ctx context.Context, args []string) error {
 	fs.StringVar(&cfg.WorkloadsNamespace, "namespace", cfg.WorkloadsNamespace, "workload namespace")
 	fs.StringVar(&cfg.SystemNamespace, "system-namespace", cfg.SystemNamespace, "ada-gateway deployment namespace")
 	fs.BoolVar(&cfg.Gateway.CLIProxy.Enabled, "cliproxy", cfg.Gateway.CLIProxy.Enabled, "enable CLIProxyAPI OAuth sidecar on ada-gateway")
-	githubPAT := fs.String("github-pat", "", "GitHub PAT to seed ada-gateway-secrets when not already set")
+	githubPAT := fs.String("github-pat", "", "GitHub PAT to seed ada-gateway-secrets when not already set (prefer GITHUB_PAT env var or gh auth token)")
 	printManifests := fs.Bool("print-manifests", false, "print rendered manifests to stdout without touching the cluster")
 	dryRun := fs.Bool("dry-run", false, "validate install via Kubernetes server-side dry-run")
 
@@ -92,6 +93,18 @@ func runInstall(ctx context.Context, args []string) error {
 	} else {
 		fmt.Printf("%ssecret %s/%s: %s\n", prefix, cfg.SystemNamespace, install.GatewaySecretsName, result.Secrets.GatewaySecretsAction)
 	}
+	if len(result.DryRunMissingNamespaces) > 0 {
+		namespaces := make([]string, 0, len(result.DryRunMissingNamespaces))
+		for ns := range result.DryRunMissingNamespaces {
+			namespaces = append(namespaces, ns)
+		}
+		slices.Sort(namespaces)
+		parts := make([]string, 0, len(namespaces))
+		for _, ns := range namespaces {
+			parts = append(parts, fmt.Sprintf("%s (%d skipped)", ns, result.DryRunMissingNamespaces[ns]))
+		}
+		fmt.Printf("(dry-run) skipped namespace-scoped resources in non-existent namespaces: %s\n", strings.Join(parts, ", "))
+	}
 	return nil
 }
 
@@ -126,8 +139,8 @@ func runUninstall(ctx context.Context, args []string) error {
 	}
 
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
-	workloadsNs := fs.String("namespace", fullCfg.Install.WorkloadsNamespace, "workload namespace")
-	systemNs := fs.String("system-namespace", fullCfg.Install.SystemNamespace, "ada-gateway deployment namespace")
+	workloadsNs := fs.String("namespace", fullCfg.Install.WorkloadsNamespace, "workload namespace (preserved on uninstall for safety)")
+	systemNs := fs.String("system-namespace", fullCfg.Install.SystemNamespace, "ada-gateway deployment namespace (preserved on uninstall for safety)")
 	keepSecrets := fs.Bool("keep-secrets", false, "preserve ada-signing-key, ada-gateway-secrets, and cliproxy-state PVC")
 	includeController := fs.Bool("include-controller", false, "also remove upstream agent-sandbox controller and CRD")
 
@@ -161,5 +174,6 @@ func runUninstall(ctx context.Context, args []string) error {
 	for _, ref := range result.Deleted {
 		fmt.Printf("deleted %s\n", ref)
 	}
+	fmt.Printf("note: namespaces %q and %q were preserved for safety\n", *workloadsNs, *systemNs)
 	return nil
 }

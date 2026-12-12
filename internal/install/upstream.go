@@ -2,6 +2,7 @@ package install
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,14 +145,10 @@ func orderUpstreamObjects(objects []*unstructured.Unstructured) []*unstructured.
 		}
 	}
 
-	ordered := make([]*unstructured.Unstructured, 0, len(objects))
-	for targetRank := 0; targetRank <= 7; targetRank++ {
-		for _, obj := range objects {
-			if rank(obj.GetKind()) == targetRank {
-				ordered = append(ordered, obj)
-			}
-		}
-	}
+	ordered := slices.Clone(objects)
+	slices.SortStableFunc(ordered, func(a, b *unstructured.Unstructured) int {
+		return cmp.Compare(rank(a.GetKind()), rank(b.GetKind()))
+	})
 	return ordered
 }
 

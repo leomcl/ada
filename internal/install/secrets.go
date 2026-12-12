@@ -61,7 +61,7 @@ func ensureSigningKeySecret(ctx context.Context, kube kubernetes.Interface, name
 	}
 
 	if err == nil {
-		if hasSecretKey(existing.Data, SigningKeySecretKey) {
+		if HasSecretKey(existing.Data, SigningKeySecretKey) {
 			return "unchanged", nil
 		}
 		key, genErr := randomHex(32)
@@ -126,7 +126,7 @@ func ensureGatewaySecrets(ctx context.Context, kube kubernetes.Interface, namesp
 
 	var addedKeys []string
 
-	if !hasSecretKey(target.Data, GitHubPATSecretKey) {
+	if !HasSecretKey(target.Data, GitHubPATSecretKey) {
 		pat, err := resolveGitHubPAT(ctx, opts.GitHubPAT, opts.ResolvePAT)
 		if err != nil {
 			return "", nil, err
@@ -136,7 +136,7 @@ func ensureGatewaySecrets(ctx context.Context, kube kubernetes.Interface, namesp
 	}
 
 	if opts.CLIProxyEnabled {
-		if !hasSecretKey(target.Data, CLIProxyAPIKeySecretKey) {
+		if !HasSecretKey(target.Data, CLIProxyAPIKeySecretKey) {
 			apiKey, err := randomHex(16)
 			if err != nil {
 				return "", nil, fmt.Errorf("generate cliproxy api key: %w", err)
@@ -144,7 +144,7 @@ func ensureGatewaySecrets(ctx context.Context, kube kubernetes.Interface, namesp
 			target.Data[CLIProxyAPIKeySecretKey] = []byte(apiKey)
 			addedKeys = append(addedKeys, CLIProxyAPIKeySecretKey)
 		}
-		if !hasSecretKey(target.Data, CLIProxyConfigSecretKey) {
+		if !HasSecretKey(target.Data, CLIProxyConfigSecretKey) {
 			cfgYAML, err := RenderCLIProxyConfigYAML(string(bytes.TrimSpace(target.Data[CLIProxyAPIKeySecretKey])))
 			if err != nil {
 				return "", nil, err
@@ -274,7 +274,7 @@ func resolveGHAuthToken(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func hasSecretKey(data map[string][]byte, key string) bool {
+func HasSecretKey(data map[string][]byte, key string) bool {
 	if data == nil {
 		return false
 	}

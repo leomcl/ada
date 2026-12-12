@@ -143,3 +143,99 @@ func TestApplierApplyWithUpstreamControllerAndUninstall(t *testing.T) {
 		}
 	}
 }
+
+func TestApplierApplyFreshScaleToZeroDisabled(t *testing.T) {
+	kube := fake.NewClientset()
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	dyn.PrependReactor("patch", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, nil
+	})
+
+	applier := &Applier{Kube: kube, Dynamic: dyn, Mapper: newTestMapper()}
+	cfg := DefaultConfig()
+	cfg.SkipController = true
+	cfg.Gateway.ScaleToZero.Enabled = false
+
+	res, err := applier.Apply(context.Background(), cfg, ApplyOptions{GitHubPAT: "ghp_test"})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if res.GatewayReplicas != 1 {
+		t.Fatalf("expected GatewayReplicas=1 on fresh install with scaleToZero disabled, got %d", res.GatewayReplicas)
+	}
+}
+
+func TestApplierApplyDryRunOnEmptyCluster(t *testing.T) {
+	manifestPath := filepath.Join(t.TempDir(), "sandbox.yaml")
+	if err := os.WriteFile(manifestPath, []byte(sampleUpstreamManifest), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	kube := fake.NewClientset()
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	var appliedRefs []string
+	dyn.PrependReactor("patch", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		pa := action.(k8stesting.PatchAction)
+		if pa.GetNamespace() != "" {
+			t.Errorf("dry-run on empty cluster must not apply namespaced resource %s/%s/%s", pa.GetResource().Resource, pa.GetNamespace(), pa.GetName())
+		}
+		appliedRefs = append(appliedRefs, pa.GetResource().Resource+"/"+pa.GetName())
+		return true, nil, nil
+	})
+
+	applier := &Applier{Kube: kube, Dynamic: dyn, Mapper: newTestMapper()}
+	cfg := DefaultConfig()
+	cfg.AgentSandboxManifest = manifestPath
+
+	res, err := applier.Apply(context.Background(), cfg, ApplyOptions{DryRun: true})
+	if err != nil {
+		t.Fatalf("Apply dry-run on empty cluster: %v", err)
+	}
+	if len(appliedRefs) == 0 {
+		t.Fatal("expected cluster-scoped objects (CRD, Namespaces) to be dry-run applied")
+	}
+	for _, ns := range []string{DefaultWorkloadsNamespace, DefaultSystemNamespace, AgentSandboxSystemNamespace} {
+		if res.DryRunMissingNamespaces[ns] == 0 {
+			t.Fatalf("expected skipped count for missing namespace %q, got %+v", ns, res.DryRunMissingNamespaces)
+		}
+	}
+	secrets, err := kube.CoreV1().Secrets(DefaultSystemNamespace).List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("list secrets: %v", err)
+	}
+	if len(secrets.Items) != 0 {
+		t.Fatalf("expected no secrets created on dry-run in missing namespace, got %d", len(secrets.Items))
+	}
+}
+
+func TestApplierUninstallDeletesCRDBeforeController(t *testing.T) {
+	kube := fake.NewClientset()
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	var deleted []string
+	dyn.PrependReactor("delete", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		da := action.(k8stesting.DeleteAction)
+		deleted = append(deleted, da.GetResource().Resource+"/"+da.GetName())
+		return true, nil, nil
+	})
+
+	applier := &Applier{Kube: kube, Dynamic: dyn, Mapper: newTestMapper()}
+	if _, err := applier.Uninstall(context.Background(), UninstallOptions{IncludeController: true}); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+
+	crdIdx, deployIdx := -1, -1
+	for i, d := range deleted {
+		if d == "customresourcedefinitions/"+AgentSandboxCRDName {
+			crdIdx = i
+		}
+		if d == "deployments/"+AgentSandboxControllerName {
+			deployIdx = i
+		}
+	}
+	if crdIdx == -1 || deployIdx == -1 {
+		t.Fatalf("expected both CRD and controller deployment in deleted list, got %v", deleted)
+	}
+	if crdIdx >= deployIdx {
+		t.Fatalf("expected CRD (idx %d) deleted before controller deployment (idx %d), got %v", crdIdx, deployIdx, deleted)
+	}
+}

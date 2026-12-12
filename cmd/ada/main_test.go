@@ -54,7 +54,6 @@ memory: 8Gi
 ephemeralStorage: 20Gi
 spot: true
 ttl: 6h
-tailscaleAuthKey: ignored-from-file
 `
 	if err := os.WriteFile(cfgPath, []byte(yamlContent), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)

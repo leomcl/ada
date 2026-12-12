@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/leomcl/ada/internal/gateway"
 	"github.com/leomcl/ada/internal/sandbox"
@@ -104,9 +105,6 @@ func (c Config) Normalized() Config {
 	c.WorkloadsNamespace = stringOrDefault(c.WorkloadsNamespace, DefaultWorkloadsNamespace)
 	c.SystemNamespace = stringOrDefault(c.SystemNamespace, DefaultSystemNamespace)
 	c.CLIVersion = stringOrDefault(c.CLIVersion, "dev")
-	if c.MaxSandboxes == 0 {
-		c.MaxSandboxes = DefaultMaxSandboxes
-	}
 
 	g := c.Gateway
 	g.ListenAddr = stringOrDefault(g.ListenAddr, DefaultGatewayListenAddr)
@@ -131,6 +129,15 @@ func (c Config) Normalized() Config {
 
 func (c Config) Validate() error {
 	c = c.Normalized()
+	if errs := validation.IsDNS1123Label(c.WorkloadsNamespace); len(errs) > 0 {
+		return fmt.Errorf("install.workloadsNamespace %q is not a valid DNS-1123 label: %s", c.WorkloadsNamespace, strings.Join(errs, "; "))
+	}
+	if errs := validation.IsDNS1123Label(c.SystemNamespace); len(errs) > 0 {
+		return fmt.Errorf("install.systemNamespace %q is not a valid DNS-1123 label: %s", c.SystemNamespace, strings.Join(errs, "; "))
+	}
+	if c.WorkloadsNamespace == c.SystemNamespace {
+		return fmt.Errorf("install.workloadsNamespace and install.systemNamespace must be different (both are %q)", c.WorkloadsNamespace)
+	}
 	if c.MaxSandboxes < 1 {
 		return fmt.Errorf("install.maxSandboxes must be positive, got %d", c.MaxSandboxes)
 	}
