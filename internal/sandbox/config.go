@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,7 +17,7 @@ const (
 	GatewayLastWakeAnnotation = "ada.io/last-wake"
 	DefaultTokenTTL           = 12 * time.Hour
 
-	defaultBaseImage        = "ada-base:latest"
+	defaultBaseImage        = "ghcr.io/leomcl/ada-base:latest"
 	defaultGatewayURL       = "http://ada-gateway.ada-system.svc:8080"
 	defaultRuntimeClassName = "gvisor"
 	defaultAccessMode       = "tty"
@@ -82,6 +83,9 @@ func (c Config) Validate() error {
 func (c Config) validate() error {
 	if !ValidRepo(c.Repo) {
 		return fmt.Errorf("invalid repo %q (expected owner/repo)", c.Repo)
+	}
+	if c.Branch != "" && strings.IndexFunc(c.Branch, unicode.IsSpace) >= 0 {
+		return fmt.Errorf("invalid branch %q (must not contain whitespace)", c.Branch)
 	}
 	if !validAccessMode(c.Access) {
 		return fmt.Errorf("invalid access mode %q (expected rex, tty, or headless)", c.Access)

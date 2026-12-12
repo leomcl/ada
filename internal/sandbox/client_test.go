@@ -174,7 +174,9 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 		podSpec.SecurityContext.RunAsNonRoot == nil || !*podSpec.SecurityContext.RunAsNonRoot ||
 		podSpec.SecurityContext.RunAsUser == nil || *podSpec.SecurityContext.RunAsUser != 1000 ||
 		podSpec.SecurityContext.RunAsGroup == nil || *podSpec.SecurityContext.RunAsGroup != 1000 ||
-		podSpec.SecurityContext.FSGroup == nil || *podSpec.SecurityContext.FSGroup != 1000 {
+		podSpec.SecurityContext.FSGroup == nil || *podSpec.SecurityContext.FSGroup != 1000 ||
+		podSpec.SecurityContext.SeccompProfile == nil ||
+		podSpec.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		t.Fatalf("unexpected pod SecurityContext: %+v", podSpec.SecurityContext)
 	}
 	if podSpec.NodeSelector[gkeSpotNodeSelectorKey] != "true" {
@@ -188,8 +190,14 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 	}
 
 	container := podSpec.Containers[0]
-	if container.SecurityContext == nil || container.SecurityContext.AllowPrivilegeEscalation == nil || *container.SecurityContext.AllowPrivilegeEscalation {
-		t.Fatalf("expected allowPrivilegeEscalation=false, got %+v", container.SecurityContext)
+	if container.Image != "ghcr.io/leomcl/ada-base:latest" {
+		t.Fatalf("default image: got %q, want ghcr.io/leomcl/ada-base:latest", container.Image)
+	}
+	if container.SecurityContext == nil ||
+		container.SecurityContext.AllowPrivilegeEscalation == nil || *container.SecurityContext.AllowPrivilegeEscalation ||
+		container.SecurityContext.Capabilities == nil ||
+		!reflect.DeepEqual(container.SecurityContext.Capabilities.Drop, []corev1.Capability{"ALL"}) {
+		t.Fatalf("unexpected container SecurityContext: %+v", container.SecurityContext)
 	}
 	wantResources := map[corev1.ResourceName]string{
 		corev1.ResourceCPU:              "2",
@@ -292,17 +300,45 @@ func TestCreateWithoutTailscaleCreatesNoSecrets(t *testing.T) {
 		t.Fatalf("expected 0 secrets created by CLI, got %d", len(secrets.Items))
 	}
 	forbiddenWhenEmpty := map[string]bool{
-		"TS_AUTHKEY":          true,
-		"ADA_BRANCH":          true,
-		"ADA_WIP_REF":         true,
-		"GIT_AUTHOR_NAME":     true,
-		"GIT_COMMITTER_NAME":  true,
-		"GIT_AUTHOR_EMAIL":    true,
-		"GIT_COMMITTER_EMAIL": true,
+		"TS_AUTHKEY":  true,
+		"ADA_BRANCH":  true,
+		"ADA_WIP_REF": true,
 	}
+	envMap := make(map[string]string)
 	for _, ev := range sb.Spec.PodTemplate.Spec.Containers[0].Env {
 		if forbiddenWhenEmpty[ev.Name] {
 			t.Fatalf("%s must not be set when config field is empty", ev.Name)
+		}
+		envMap[ev.Name] = ev.Value
+	}
+	wantFallbackAuthor := map[string]string{
+		"GIT_AUTHOR_NAME":     "Ada",
+		"GIT_COMMITTER_NAME":  "Ada",
+		"GIT_AUTHOR_EMAIL":    "ada@localhost",
+		"GIT_COMMITTER_EMAIL": "ada@localhost",
+	}
+	for k, want := range wantFallbackAuthor {
+		if got := envMap[k]; got != want {
+			t.Fatalf("fallback env %s: got %q, want %q", k, got, want)
+		}
+	}
+}
+
+func TestConfigValidateBranch(t *testing.T) {
+	cfg := Defaults()
+	cfg.Repo = "leomcl/ada"
+
+	for _, valid := range []string{"", "main", "feat/m3a-local-ux"} {
+		cfg.Branch = valid
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate(branch=%q): unexpected error: %v", valid, err)
+		}
+	}
+
+	for _, invalid := range []string{"feat bad", "feat\tbad", "feat\nbad", "feat\rbad"} {
+		cfg.Branch = invalid
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("Validate(branch=%q): expected error for whitespace in branch", invalid)
 		}
 	}
 }

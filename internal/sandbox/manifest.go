@@ -26,6 +26,8 @@ const (
 	spotAnnotation         = "ada.io/spot"
 	podNameAnnotation      = "agents.x-k8s.io/pod-name"
 	gkeSpotNodeSelectorKey = "cloud.google.com/gke-spot"
+	defaultGitAuthorName   = "Ada"
+	defaultGitAuthorEmail  = "ada@localhost"
 )
 
 func TokenSecretName(sandboxName string) string {
@@ -115,6 +117,9 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 			RunAsUser:    ptr.To[int64](1000),
 			RunAsGroup:   ptr.To[int64](1000),
 			FSGroup:      ptr.To[int64](1000),
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeRuntimeDefault,
+			},
 		},
 		Containers: []corev1.Container{
 			{
@@ -125,6 +130,9 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 				Resources:  buildResources(cfg),
 				SecurityContext: &corev1.SecurityContext{
 					AllowPrivilegeEscalation: ptr.To(false),
+					Capabilities: &corev1.Capabilities{
+						Drop: []corev1.Capability{"ALL"},
+					},
 				},
 				// entrypoint.sh touches /tmp/ada-ready once harness setup and git clone finish.
 				ReadinessProbe: &corev1.Probe{
@@ -229,18 +237,20 @@ func buildEnv(cfg Config, sandboxName string) []corev1.EnvVar {
 		corev1.EnvVar{Name: "GIT_CONFIG_KEY_1", Value: "credential.helper"},
 		corev1.EnvVar{Name: "GIT_CONFIG_VALUE_1", Value: "!f() { echo username=x-access-token; echo password=$ADA_TOKEN; }; f"},
 	)
-	if cfg.GitAuthorName != "" {
-		env = append(env,
-			corev1.EnvVar{Name: "GIT_AUTHOR_NAME", Value: cfg.GitAuthorName},
-			corev1.EnvVar{Name: "GIT_COMMITTER_NAME", Value: cfg.GitAuthorName},
-		)
+	authorName := cfg.GitAuthorName
+	if authorName == "" {
+		authorName = defaultGitAuthorName
 	}
-	if cfg.GitAuthorEmail != "" {
-		env = append(env,
-			corev1.EnvVar{Name: "GIT_AUTHOR_EMAIL", Value: cfg.GitAuthorEmail},
-			corev1.EnvVar{Name: "GIT_COMMITTER_EMAIL", Value: cfg.GitAuthorEmail},
-		)
+	authorEmail := cfg.GitAuthorEmail
+	if authorEmail == "" {
+		authorEmail = defaultGitAuthorEmail
 	}
+	env = append(env,
+		corev1.EnvVar{Name: "GIT_AUTHOR_NAME", Value: authorName},
+		corev1.EnvVar{Name: "GIT_COMMITTER_NAME", Value: authorName},
+		corev1.EnvVar{Name: "GIT_AUTHOR_EMAIL", Value: authorEmail},
+		corev1.EnvVar{Name: "GIT_COMMITTER_EMAIL", Value: authorEmail},
+	)
 	return env
 }
 

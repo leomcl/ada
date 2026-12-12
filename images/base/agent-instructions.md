@@ -1,6 +1,6 @@
 # Ada Cloud Sandbox
 
-You are running inside an ephemeral Ada cloud sandbox (`$ADA_SANDBOX_NAME`) for repository `$ADA_REPO`.
+You are running inside an ephemeral Ada cloud sandbox. The sandbox name and repository are available in the `$ADA_SANDBOX_NAME` and `$ADA_REPO` environment variables.
 
 ## Git & Pull Requests
 - Work on your checked-out feature branch; never push directly to the default branch (`main` / `master`).

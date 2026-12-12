@@ -35,6 +35,7 @@ install_harness() {
 install_harnesses() {
 	old_ifs="$IFS"
 	IFS=","
+	set -f
 	for item in $1; do
 		IFS="$old_ifs"
 		trimmed="$(printf '%s' "$item" | tr -d '[:space:]')"
@@ -43,6 +44,7 @@ install_harnesses() {
 		fi
 		IFS=","
 	done
+	set +f
 	IFS="$old_ifs"
 }
 
@@ -51,7 +53,14 @@ install_rex() {
 }
 
 install_tailscale() {
-	command -v tailscaled >/dev/null 2>&1 || curl -fsSL https://tailscale.com/install.sh | sh
+	if command -v tailscaled >/dev/null 2>&1; then
+		return 0
+	fi
+	if [ "$(id -u)" -ne 0 ]; then
+		echo "entrypoint: runtime Tailscale install requires root; rebuild the image with WITH_TAILSCALE=true or use ACCESS=rex" >&2
+		exit 1
+	fi
+	curl -fsSL https://tailscale.com/install.sh | sh
 }
 
 if [ -n "$harnesses" ]; then
