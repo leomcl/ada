@@ -1,3 +1,5 @@
+# Note: `ada install` is the primary cluster installer (using embedded manifests in internal/install).
+# These Kustomize manifests remain available as a static reference.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

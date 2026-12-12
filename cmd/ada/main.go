@@ -49,6 +49,16 @@ func main() {
 
 	var err error
 	switch subcmd {
+	case "install":
+		err = runInstall(ctx, os.Args[2:])
+	case "uninstall":
+		err = runUninstall(ctx, os.Args[2:])
+	case "login":
+		err = runLogin(ctx, os.Args[2:])
+	case "doctor":
+		err = runDoctor(ctx, os.Args[2:])
+	case "version":
+		err = runVersion(os.Args[2:])
 	case "up":
 		err = runUp(ctx, os.Args[2:])
 	case "ls":
@@ -82,7 +92,7 @@ func main() {
 
 func printRootUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage: ada <command> [args]")
-	fmt.Fprintln(w, "commands: up, ls, down, ssh, rex, token")
+	fmt.Fprintln(w, "commands: install, uninstall, login, doctor, up, ls, down, ssh, rex, token, version")
 }
 
 type upOptions struct {
