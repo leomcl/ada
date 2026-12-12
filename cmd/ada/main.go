@@ -144,12 +144,10 @@ func runUp(ctx context.Context, args []string) error {
 	if strings.TrimSpace(cfg.Repo) == "" {
 		return usageError{"ada up: repo is required via argument, ada.yaml, or local git origin\n" + upUsage}
 	}
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
 
 	explicitBranch := strings.TrimSpace(cfg.Branch)
 	matchingLocalGit := localGit != nil && localGit.matchesRepo(cfg.Repo)
+	var localWIP wipStatus
 	if matchingLocalGit {
 		if cfg.GitAuthorName == "" {
 			cfg.GitAuthorName = localGit.AuthorName
@@ -157,7 +155,13 @@ func runUp(ctx context.Context, args []string) error {
 		if cfg.GitAuthorEmail == "" {
 			cfg.GitAuthorEmail = localGit.AuthorEmail
 		}
-		if explicitBranch == "" && localGit.Branch != "" {
+		if !opts.NoWIP && (explicitBranch == "" || explicitBranch == localGit.Branch) {
+			localWIP, err = detectWIPStatus(ctx, localGit.TopLevel, localGit.Branch)
+			if err != nil {
+				return err
+			}
+		}
+		if explicitBranch == "" && localGit.Branch != "" && (localWIP.needsSnapshot() || remoteBranchExists(ctx, localGit.TopLevel, localGit.Branch)) {
 			cfg.Branch = localGit.Branch
 		}
 	}
@@ -169,28 +173,43 @@ func runUp(ctx context.Context, args []string) error {
 		}
 	}
 
-	var localWIP wipStatus
-	if matchingLocalGit && !opts.NoWIP && (explicitBranch == "" || explicitBranch == localGit.Branch) {
-		localWIP, err = detectWIPStatus(ctx, localGit.TopLevel, localGit.Branch)
-		if err != nil {
-			return err
-		}
+	if err := cfg.Validate(); err != nil {
+		return err
 	}
 
-	var sp *terminalSpinner
+	initialSpinnerMsg := fmt.Sprintf("Starting cloud sandbox %s...", cfg.SandboxName)
 	if localWIP.needsSnapshot() {
-		sp = startSpinner(os.Stderr, fmt.Sprintf("Pushing local WIP snapshot for %s...", cfg.SandboxName))
-		defer sp.Stop()
+		if localWIP.Dirty {
+			untracked, err := listUntrackedFiles(ctx, localGit.TopLevel)
+			if err != nil {
+				return err
+			}
+			if notice := formatUntrackedNotice(untracked); notice != "" {
+				fmt.Fprintln(os.Stderr, notice)
+			}
+		}
+		initialSpinnerMsg = fmt.Sprintf("Pushing local WIP snapshot for %s...", cfg.SandboxName)
+	}
 
+	sandboxCreated := false
+	defer func() {
+		if !sandboxCreated && cfg.WIPRef != "" && localGit != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			_ = deleteRemoteRef(cleanupCtx, localGit.TopLevel, cfg.WIPRef)
+		}
+	}()
+
+	sp := startSpinner(os.Stderr, initialSpinnerMsg)
+	defer sp.Stop()
+
+	if localWIP.needsSnapshot() {
 		wipRef, err := pushWIPSnapshot(ctx, localGit.TopLevel, cfg.SandboxName, localWIP.Dirty)
 		if err != nil {
 			return err
 		}
 		cfg.WIPRef = wipRef
 		sp.Update(fmt.Sprintf("Starting cloud sandbox %s...", cfg.SandboxName))
-	} else {
-		sp = startSpinner(os.Stderr, fmt.Sprintf("Starting cloud sandbox %s...", cfg.SandboxName))
-		defer sp.Stop()
 	}
 
 	client, err := sandbox.NewClient()
@@ -206,6 +225,7 @@ func runUp(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	sandboxCreated = true
 
 	if !opts.Wait {
 		sp.Stop()
