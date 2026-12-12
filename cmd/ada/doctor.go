@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -68,7 +67,7 @@ func runDoctor(ctx context.Context, args []string) error {
 		return usageError{doctorUsage}
 	}
 
-	restCfg, err := install.LoadKubeConfig()
+	restCfg, err := loadKubeRestConfig()
 	if err != nil {
 		return err
 	}
@@ -164,8 +163,8 @@ func (d doctorRunner) checkAgentSandbox(ctx context.Context) checkResult {
 		if apierrors.IsNotFound(err) {
 			return checkResult{
 				Name:    "agent-sandbox",
-				Status:  checkFail,
-				Message: fmt.Sprintf("deployment %s/%s not found", install.AgentSandboxSystemNamespace, install.AgentSandboxControllerName),
+				Status:  checkWarn,
+				Message: fmt.Sprintf("CRD %s installed, but deployment %s/%s not found (if managed via Helm or another namespace, verify the controller there)", install.AgentSandboxCRDName, install.AgentSandboxSystemNamespace, install.AgentSandboxControllerName),
 			}
 		}
 		return checkResult{
@@ -296,7 +295,7 @@ func (d doctorRunner) checkSecrets(ctx context.Context, gwDeploy *appsv1.Deploym
 				Message: fmt.Sprintf("get %s/%s: %v", d.systemNamespace, install.SigningKeySecretName, err),
 			}
 		}
-	} else if !secretHasNonEmptyKey(signingSecret.Data, install.SigningKeySecretKey) {
+	} else if !install.HasSecretKey(signingSecret.Data, install.SigningKeySecretKey) {
 		missing = append(missing, install.SigningKeySecretName+"."+install.SigningKeySecretKey)
 	}
 
@@ -312,7 +311,7 @@ func (d doctorRunner) checkSecrets(ctx context.Context, gwDeploy *appsv1.Deploym
 			}
 		}
 	} else {
-		if !secretHasNonEmptyKey(gwSecrets.Data, install.GitHubPATSecretKey) {
+		if !install.HasSecretKey(gwSecrets.Data, install.GitHubPATSecretKey) {
 			missing = append(missing, install.GatewaySecretsName+"."+install.GitHubPATSecretKey)
 		}
 	}
@@ -326,23 +325,30 @@ func (d doctorRunner) checkSecrets(ctx context.Context, gwDeploy *appsv1.Deploym
 	}
 
 	var providers []string
-	if secretHasNonEmptyKey(gwSecrets.Data, "openai-api-key") {
+	if install.HasSecretKey(gwSecrets.Data, "openai-api-key") {
 		providers = append(providers, "openai")
 	}
-	if secretHasNonEmptyKey(gwSecrets.Data, "anthropic-api-key") {
+	if install.HasSecretKey(gwSecrets.Data, "anthropic-api-key") {
 		providers = append(providers, "anthropic")
 	}
-	if secretHasNonEmptyKey(gwSecrets.Data, "gemini-api-key") {
+	if install.HasSecretKey(gwSecrets.Data, "gemini-api-key") {
 		providers = append(providers, "gemini")
 	}
 
 	cliproxyEnabled := deploymentHasCLIProxy(gwDeploy)
 	if cliproxyEnabled {
-		if !secretHasNonEmptyKey(gwSecrets.Data, install.CLIProxyConfigSecretKey) {
+		var missingCLIProxy []string
+		if !install.HasSecretKey(gwSecrets.Data, install.CLIProxyConfigSecretKey) {
+			missingCLIProxy = append(missingCLIProxy, install.CLIProxyConfigSecretKey)
+		}
+		if !install.HasSecretKey(gwSecrets.Data, install.CLIProxyAPIKeySecretKey) {
+			missingCLIProxy = append(missingCLIProxy, install.CLIProxyAPIKeySecretKey)
+		}
+		if len(missingCLIProxy) > 0 {
 			return checkResult{
 				Name:    "secrets",
 				Status:  checkFail,
-				Message: fmt.Sprintf("cliproxy is enabled but %s/%s is missing %s", d.systemNamespace, install.GatewaySecretsName, install.CLIProxyConfigSecretKey),
+				Message: fmt.Sprintf("cliproxy is enabled but %s/%s is missing %s", d.systemNamespace, install.GatewaySecretsName, strings.Join(missingCLIProxy, ", ")),
 			}
 		}
 		providers = append(providers, "cliproxy")
@@ -437,11 +443,4 @@ func desiredReplicas(deploy *appsv1.Deployment) int32 {
 		return 1
 	}
 	return *deploy.Spec.Replicas
-}
-
-func secretHasNonEmptyKey(data map[string][]byte, key string) bool {
-	if data == nil {
-		return false
-	}
-	return len(bytes.TrimSpace(data[key])) > 0
 }

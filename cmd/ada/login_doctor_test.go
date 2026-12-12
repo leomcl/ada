@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -72,6 +74,9 @@ func TestLoginAPIKeyPatchesOnlyTargetKeyWithoutWakingGateway(t *testing.T) {
 	if *deploy.Spec.Replicas != 0 {
 		t.Fatalf("ada login --api-key must not wake ada-gateway; replicas=%d", *deploy.Spec.Replicas)
 	}
+	if got := deploy.Spec.Template.Annotations[restartedAtAnnotation]; got != "" {
+		t.Fatalf("scaled-to-0 ada-gateway must not receive rollout restart annotation, got %q", got)
+	}
 
 	t.Setenv("GEMINI_API_KEY", "gem-from-env")
 	val, err := resolveAPIKeyValue(directAPIKeyProviders["gemini"], "", nil, &out)
@@ -84,6 +89,69 @@ func TestLoginAPIKeyPatchesOnlyTargetKeyWithoutWakingGateway(t *testing.T) {
 	if strings.Join(execArgs, " ") != wantArgs {
 		t.Fatalf("oauth exec args:\n got: %s\nwant: %s", strings.Join(execArgs, " "), wantArgs)
 	}
+}
+
+func TestLoginAPIKeyRestartsRunningGateway(t *testing.T) {
+	ctx := context.Background()
+	kube := fake.NewClientset(
+		gatewayDeployment(1, 1, "v0.2.0", false),
+		gatewaySecrets(map[string][]byte{
+			install.GitHubPATSecretKey: []byte("ghp_keep"),
+		}),
+	)
+
+	var out bytes.Buffer
+	if err := applyAPIKeyLogin(ctx, kube, &out, install.DefaultSystemNamespace, directAPIKeyProviders["openai"], "sk-openai-live"); err != nil {
+		t.Fatalf("applyAPIKeyLogin: %v", err)
+	}
+	if !strings.Contains(out.String(), "triggered rollout restart of ada-system/ada-gateway") {
+		t.Fatalf("expected rollout restart message, got %q", out.String())
+	}
+
+	deploy, err := kube.AppsV1().Deployments(install.DefaultSystemNamespace).Get(ctx, sandbox.DefaultGatewayDeployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get deployment: %v", err)
+	}
+	if *deploy.Spec.Replicas != 1 {
+		t.Fatalf("expected replicas=1 preserved, got %d", *deploy.Spec.Replicas)
+	}
+	restartedAt := deploy.Spec.Template.Annotations[restartedAtAnnotation]
+	if _, err := time.Parse(time.RFC3339, restartedAt); err != nil {
+		t.Fatalf("expected valid RFC3339 %s annotation, got %q (%v)", restartedAtAnnotation, restartedAt, err)
+	}
+}
+
+func TestStartPortForwardReadinessAndErrors(t *testing.T) {
+	t.Run("becomes ready on Forwarding from output", func(t *testing.T) {
+		ctx := context.Background()
+		pfCtx, cancel := context.WithCancel(ctx)
+		cmd := exec.CommandContext(pfCtx, "sh", "-c", "echo 'Forwarding from 127.0.0.1:51121 -> 51121'; sleep 30")
+		pf, err := startPortForward(ctx, cmd, cancel, 2*time.Second)
+		if err != nil {
+			t.Fatalf("startPortForward: %v", err)
+		}
+		pf.Close()
+	})
+
+	t.Run("surfaces stderr on early exit", func(t *testing.T) {
+		ctx := context.Background()
+		pfCtx, cancel := context.WithCancel(ctx)
+		cmd := exec.CommandContext(pfCtx, "sh", "-c", "echo 'Unable to listen on port 51121: address already in use' >&2; exit 1")
+		_, err := startPortForward(ctx, cmd, cancel, 2*time.Second)
+		if err == nil || !strings.Contains(err.Error(), "address already in use") {
+			t.Fatalf("expected stderr error, got %v", err)
+		}
+	})
+
+	t.Run("times out if Forwarding from never appears", func(t *testing.T) {
+		ctx := context.Background()
+		pfCtx, cancel := context.WithCancel(ctx)
+		cmd := exec.CommandContext(pfCtx, "sh", "-c", "sleep 30")
+		_, err := startPortForward(ctx, cmd, cancel, 100*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("expected timeout error, got %v", err)
+		}
+	})
 }
 
 func TestDoctorIdleGatewayIsHealthy(t *testing.T) {
@@ -134,6 +202,7 @@ func TestDoctorActiveCLIProxyAndVersionChecks(t *testing.T) {
 		gatewaySecrets(map[string][]byte{
 			install.GitHubPATSecretKey:      []byte("ghp_ok"),
 			install.CLIProxyConfigSecretKey: []byte("host: 127.0.0.1\n"),
+			install.CLIProxyAPIKeySecretKey: []byte("cliproxy-secret-key"),
 		}),
 	)
 	kube.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &version.Info{GitVersion: "v1.32.0"}
@@ -235,6 +304,66 @@ func TestDoctorFailureCases(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("cliproxy enabled without cliproxy-api-key fails", func(t *testing.T) {
+		kube := fake.NewClientset(
+			readyControllerDeployment(),
+			isolationNetPol(),
+			gatewayDeployment(1, 1, "v0.2.0", true),
+			signingKeySecret(),
+			gatewaySecrets(map[string][]byte{
+				install.GitHubPATSecretKey:      []byte("ghp_ok"),
+				install.CLIProxyConfigSecretKey: []byte("host: 127.0.0.1\n"),
+			}),
+		)
+		kube.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &version.Info{GitVersion: "v1.32.0"}
+		dyn := newDoctorFakeDynamic(t, true, 1)
+
+		runner := doctorRunner{
+			kube:               kube,
+			dynamic:            dyn,
+			workloadsNamespace: install.DefaultWorkloadsNamespace,
+			systemNamespace:    install.DefaultSystemNamespace,
+			cliVersion:         "v0.2.0",
+		}
+		var out bytes.Buffer
+		if err := reportDoctorResults(&out, runner.run(ctx)); err == nil {
+			t.Fatalf("expected failure when cliproxy-api-key is missing:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), install.CLIProxyAPIKeySecretKey) {
+			t.Fatalf("expected %s in failure output:\n%s", install.CLIProxyAPIKeySecretKey, out.String())
+		}
+	})
+}
+
+func TestDoctorHelmManagedControllerWarnsNotFails(t *testing.T) {
+	ctx := context.Background()
+	kube := fake.NewClientset(
+		isolationNetPol(),
+		gatewayDeployment(0, 0, "v0.2.0", false),
+		signingKeySecret(),
+		gatewaySecrets(map[string][]byte{
+			install.GitHubPATSecretKey: []byte("ghp_ok"),
+			"openai-api-key":           []byte("sk-ok"),
+		}),
+	)
+	kube.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &version.Info{GitVersion: "v1.32.0"}
+	dyn := newDoctorFakeDynamic(t, true, 0)
+
+	runner := doctorRunner{
+		kube:               kube,
+		dynamic:            dyn,
+		workloadsNamespace: install.DefaultWorkloadsNamespace,
+		systemNamespace:    install.DefaultSystemNamespace,
+		cliVersion:         "v0.2.0",
+	}
+	var out bytes.Buffer
+	if err := reportDoctorResults(&out, runner.run(ctx)); err != nil {
+		t.Fatalf("expected Helm/skip-controller setup to warn not fail, got %v:\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "[WARN] agent-sandbox:") {
+		t.Fatalf("expected WARN for missing default controller deployment, got:\n%s", out.String())
+	}
 }
 
 func newDoctorFakeDynamic(t *testing.T, withCRD bool, sandboxCount int) *dynamicfake.FakeDynamicClient {

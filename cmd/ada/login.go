@@ -2,13 +2,16 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/term"
@@ -16,8 +19,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/leomcl/ada/internal/install"
 	"github.com/leomcl/ada/internal/sandbox"
@@ -28,6 +33,9 @@ const (
 		"       ada login <antigravity|claude|codex> [--system-namespace <ns>] [--port-forward=true]"
 	antigravityCallbackPort = 51121
 	gatewayPodReadyTimeout  = 2 * time.Minute
+	portForwardReadyTimeout = 5 * time.Second
+	defaultKubeTimeout      = 15 * time.Second
+	restartedAtAnnotation   = "kubectl.kubernetes.io/restartedAt"
 )
 
 type apiKeyProvider struct {
@@ -104,7 +112,7 @@ func runAPIKeyLogin(ctx context.Context, systemNamespace, providerName, flagValu
 		return err
 	}
 
-	restCfg, err := install.LoadKubeConfig()
+	restCfg, err := loadKubeRestConfig()
 	if err != nil {
 		return err
 	}
@@ -116,15 +124,95 @@ func runAPIKeyLogin(ctx context.Context, systemNamespace, providerName, flagValu
 	return applyAPIKeyLogin(ctx, kubeClient, os.Stdout, systemNamespace, spec, value)
 }
 
+func loadKubeRestConfig() (*rest.Config, error) {
+	restCfg, err := install.LoadKubeConfig()
+	if err != nil {
+		return nil, err
+	}
+	if restCfg.Timeout == 0 {
+		restCfg.Timeout = defaultKubeTimeout
+	}
+	return restCfg, nil
+}
+
 func applyAPIKeyLogin(ctx context.Context, kube kubernetes.Interface, w io.Writer, systemNamespace string, spec apiKeyProvider, value string) error {
 	if err := install.PatchProviderAPIKey(ctx, kube, systemNamespace, spec.secretKey, value); err != nil {
 		return err
 	}
-	ns := systemNamespace
-	if strings.TrimSpace(ns) == "" {
+	ns := strings.TrimSpace(systemNamespace)
+	if ns == "" {
 		ns = install.DefaultSystemNamespace
 	}
 	fmt.Fprintf(w, "updated %s in %s/%s\n", spec.secretKey, ns, install.GatewaySecretsName)
+
+	deploy, err := kube.AppsV1().Deployments(ns).Get(ctx, sandbox.DefaultGatewayDeployment, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("get deployment %s/%s: %w", ns, sandbox.DefaultGatewayDeployment, err)
+	}
+	if desiredReplicas(deploy) == 0 {
+		return nil
+	}
+
+	if err := restartGatewayDeployment(ctx, kube, ns); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "triggered rollout restart of %s/%s\n", ns, sandbox.DefaultGatewayDeployment)
+	return nil
+}
+
+func restartGatewayDeployment(ctx context.Context, kube kubernetes.Interface, systemNamespace string) error {
+	patch, err := json.Marshal(map[string]any{
+		"spec": map[string]any{
+			"template": map[string]any{
+				"metadata": map[string]any{
+					"annotations": map[string]string{
+						restartedAtAnnotation: time.Now().UTC().Format(time.RFC3339),
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("marshal rollout restart patch: %w", err)
+	}
+	if _, err := kube.AppsV1().Deployments(systemNamespace).Patch(
+		ctx,
+		sandbox.DefaultGatewayDeployment,
+		types.MergePatchType,
+		patch,
+		metav1.PatchOptions{},
+	); err != nil {
+		return fmt.Errorf("restart deployment %s/%s: %w", systemNamespace, sandbox.DefaultGatewayDeployment, err)
+	}
+	return nil
+}
+
+func wakeGatewayDeployment(ctx context.Context, kube kubernetes.Interface, systemNamespace string) error {
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]string{
+				sandbox.GatewayLastWakeAnnotation: time.Now().UTC().Format(time.RFC3339Nano),
+			},
+		},
+		"spec": map[string]any{
+			"replicas": 1,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("marshal gateway wake patch: %w", err)
+	}
+	if _, err := kube.AppsV1().Deployments(systemNamespace).Patch(
+		ctx,
+		sandbox.DefaultGatewayDeployment,
+		types.MergePatchType,
+		patch,
+		metav1.PatchOptions{},
+	); err != nil {
+		return fmt.Errorf("wake gateway deployment %s/%s: %w", systemNamespace, sandbox.DefaultGatewayDeployment, err)
+	}
 	return nil
 }
 
@@ -168,7 +256,7 @@ func runOAuthLogin(ctx context.Context, systemNamespace, providerName string, po
 		return usageError{fmt.Sprintf("unsupported OAuth provider %q (expected antigravity, claude, or codex)\n%s", providerName, loginUsage)}
 	}
 
-	restCfg, err := install.LoadKubeConfig()
+	restCfg, err := loadKubeRestConfig()
 	if err != nil {
 		return err
 	}
@@ -188,11 +276,7 @@ func runOAuthLogin(ctx context.Context, systemNamespace, providerName string, po
 		return fmt.Errorf("cliproxy sidecar is not enabled on %s/%s; set gateway.cliproxy.enabled: true in ada.yaml and run `ada install`", systemNamespace, sandbox.DefaultGatewayDeployment)
 	}
 
-	sbClient, err := sandbox.NewClient()
-	if err != nil {
-		return err
-	}
-	if err := sbClient.EnsureGatewayRunning(ctx, systemNamespace); err != nil {
+	if err := wakeGatewayDeployment(ctx, kubeClient, systemNamespace); err != nil {
 		return err
 	}
 
@@ -207,21 +291,14 @@ func runOAuthLogin(ctx context.Context, systemNamespace, providerName string, po
 	if oauthSpec.callbackPort > 0 {
 		if portForward {
 			pfCtx, cancelPF := context.WithCancel(ctx)
-			defer cancelPF()
 			pfCmd := exec.CommandContext(pfCtx, "kubectl", "-n", systemNamespace, "port-forward", podName, fmt.Sprintf("%d:%d", oauthSpec.callbackPort, oauthSpec.callbackPort))
-			pfCmd.Stdout = io.Discard
-			pfCmd.Stderr = io.Discard
-			if err := pfCmd.Start(); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: could not start port-forward on %d (%v); run manually: kubectl -n %s port-forward %s %d:%d\n",
-					oauthSpec.callbackPort, err, systemNamespace, podName, oauthSpec.callbackPort, oauthSpec.callbackPort)
-			} else {
-				defer func() {
-					cancelPF()
-					_ = pfCmd.Wait()
-				}()
-				fmt.Fprintf(os.Stderr, "forwarding localhost:%d -> %s/%s:%d for OAuth callback\n",
-					oauthSpec.callbackPort, systemNamespace, podName, oauthSpec.callbackPort)
+			pf, err := startPortForward(ctx, pfCmd, cancelPF, portForwardReadyTimeout)
+			if err != nil {
+				return fmt.Errorf("port-forward localhost:%d -> %s/%s:%d: %w", oauthSpec.callbackPort, systemNamespace, podName, oauthSpec.callbackPort, err)
 			}
+			defer pf.Close()
+			fmt.Fprintf(os.Stderr, "forwarding localhost:%d -> %s/%s:%d for OAuth callback\n",
+				oauthSpec.callbackPort, systemNamespace, podName, oauthSpec.callbackPort)
 		} else {
 			fmt.Fprintf(os.Stderr, "note: if callback redirect is needed, run: kubectl -n %s port-forward %s %d:%d\n",
 				systemNamespace, podName, oauthSpec.callbackPort, oauthSpec.callbackPort)
@@ -289,4 +366,102 @@ func waitForReadyGatewayPod(ctx context.Context, kube kubernetes.Interface, syst
 		return "", fmt.Errorf("wait for ready %s/%s pod: %w", systemNamespace, sandbox.DefaultGatewayDeployment, err)
 	}
 	return readyPod, nil
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type portForwardProcess struct {
+	cancel context.CancelFunc
+	done   chan error
+}
+
+func (p *portForwardProcess) Close() {
+	if p == nil {
+		return
+	}
+	p.cancel()
+	<-p.done
+}
+
+func startPortForward(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFunc, timeout time.Duration) (*portForwardProcess, error) {
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("pipe kubectl port-forward stdout: %w", err)
+	}
+	var stderrBuf lockedBuffer
+	cmd.Stderr = &stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, fmt.Errorf("start kubectl port-forward: %w", err)
+	}
+
+	stdoutDone := make(chan struct{})
+	readyCh := make(chan struct{}, 1)
+	go func() {
+		defer close(stdoutDone)
+		scanner := bufio.NewScanner(stdoutPipe)
+		ready := false
+		for scanner.Scan() {
+			if !ready && strings.Contains(scanner.Text(), "Forwarding from") {
+				ready = true
+				readyCh <- struct{}{}
+			}
+		}
+	}()
+
+	doneCh := make(chan error, 1)
+	go func() {
+		<-stdoutDone
+		doneCh <- cmd.Wait()
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-readyCh:
+		return &portForwardProcess{cancel: cancel, done: doneCh}, nil
+	case waitErr := <-doneCh:
+		cancel()
+		msg := strings.TrimSpace(stderrBuf.String())
+		if msg != "" && waitErr != nil {
+			return nil, fmt.Errorf("kubectl port-forward failed (%w): %s", waitErr, msg)
+		}
+		if msg != "" {
+			return nil, fmt.Errorf("kubectl port-forward exited early: %s", msg)
+		}
+		if waitErr != nil {
+			return nil, fmt.Errorf("kubectl port-forward failed: %w", waitErr)
+		}
+		return nil, fmt.Errorf("kubectl port-forward exited before becoming ready")
+	case <-timer.C:
+		cancel()
+		<-doneCh
+		msg := strings.TrimSpace(stderrBuf.String())
+		if msg != "" {
+			return nil, fmt.Errorf("timed out waiting for kubectl port-forward: %s", msg)
+		}
+		return nil, fmt.Errorf("timed out waiting for kubectl port-forward")
+	case <-ctx.Done():
+		cancel()
+		<-doneCh
+		return nil, ctx.Err()
+	}
 }
