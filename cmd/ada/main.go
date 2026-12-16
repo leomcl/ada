@@ -227,6 +227,13 @@ func runUp(ctx context.Context, args []string) error {
 		return err
 	}
 
+	if cfg.Access == "rex" && strings.TrimSpace(cfg.TailscaleAuthKey) == "" {
+		hasOAuth, oauthErr := client.HasTailscaleOAuth(ctx, cfg.SystemNamespace)
+		if oauthErr == nil && !hasOAuth {
+			return fmt.Errorf("tailscale credentials required for --access rex: run `ada login --tailscale` or pass --tailscale-authkey / TS_AUTHKEY")
+		}
+	}
+
 	if err := client.EnsureGatewayRunning(ctx, cfg.SystemNamespace); err != nil {
 		return err
 	}
@@ -353,6 +360,9 @@ func runDown(ctx context.Context, args []string) error {
 	}
 	if err := client.Delete(ctx, sb.Namespace, sb.Name); err != nil {
 		return err
+	}
+	if sandbox.Access(sb) == "rex" {
+		removeRexHost(ctx, sb.Name, os.Stderr)
 	}
 	fmt.Printf("deleted sandbox %s\n", sb.Name)
 	return nil

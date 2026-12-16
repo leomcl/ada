@@ -25,6 +25,8 @@ const (
 	DefaultOpenAIUpstreamURL    = "https://api.openai.com"
 	DefaultAnthropicUpstreamURL = "https://api.anthropic.com"
 	DefaultGoogleUpstreamURL    = "https://generativelanguage.googleapis.com"
+	DefaultTailscaleAPIBaseURL  = "https://api.tailscale.com"
+	DefaultTailscaleTag         = "tag:ada"
 )
 
 type Settings struct {
@@ -33,7 +35,13 @@ type Settings struct {
 	GitHub             GitHubSettings      `json:"github"`
 	CLIProxy           CLIProxySettings    `json:"cliproxy"`
 	Providers          ProviderSettings    `json:"providers"`
+	Tailscale          TailscaleSettings   `json:"tailscale,omitempty"`
 	ScaleToZero        ScaleToZeroSettings `json:"scaleToZero"`
+}
+
+type TailscaleSettings struct {
+	APIBaseURL string   `json:"apiBaseURL,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
 }
 
 type ScaleToZeroSettings struct {
@@ -65,12 +73,14 @@ type ProviderEndpoint struct {
 }
 
 type Secrets struct {
-	SigningKey      []byte
-	GitHubPAT       string
-	CLIProxyAPIKey  string
-	OpenAIAPIKey    string
-	AnthropicAPIKey string
-	GoogleAPIKey    string
+	SigningKey                []byte
+	GitHubPAT                 string
+	CLIProxyAPIKey            string
+	OpenAIAPIKey              string
+	AnthropicAPIKey           string
+	GoogleAPIKey              string
+	TailscaleOAuthClientID    string
+	TailscaleOAuthClientSecret string
 }
 
 func DefaultSettings() Settings {
@@ -105,6 +115,11 @@ func (s Settings) withDefaults() Settings {
 	s.Providers.OpenAI.UpstreamURL = stringOrDefault(s.Providers.OpenAI.UpstreamURL, DefaultOpenAIUpstreamURL)
 	s.Providers.Anthropic.UpstreamURL = stringOrDefault(s.Providers.Anthropic.UpstreamURL, DefaultAnthropicUpstreamURL)
 	s.Providers.Google.UpstreamURL = stringOrDefault(s.Providers.Google.UpstreamURL, DefaultGoogleUpstreamURL)
+	s.Tailscale.APIBaseURL = stringOrDefault(s.Tailscale.APIBaseURL, DefaultTailscaleAPIBaseURL)
+	s.Tailscale.Tags = normalizeTailscaleTags(s.Tailscale.Tags)
+	if len(s.Tailscale.Tags) == 0 {
+		s.Tailscale.Tags = []string{DefaultTailscaleTag}
+	}
 	if s.ScaleToZero.IdleTimeout.Duration == 0 {
 		s.ScaleToZero.IdleTimeout.Duration = DefaultIdleTimeout
 	}
@@ -122,6 +137,8 @@ func (s Secrets) trimmed() Secrets {
 	s.OpenAIAPIKey = strings.TrimSpace(s.OpenAIAPIKey)
 	s.AnthropicAPIKey = strings.TrimSpace(s.AnthropicAPIKey)
 	s.GoogleAPIKey = strings.TrimSpace(s.GoogleAPIKey)
+	s.TailscaleOAuthClientID = strings.TrimSpace(s.TailscaleOAuthClientID)
+	s.TailscaleOAuthClientSecret = strings.TrimSpace(s.TailscaleOAuthClientSecret)
 	return s
 }
 

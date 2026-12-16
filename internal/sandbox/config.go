@@ -11,13 +11,17 @@ import (
 )
 
 const (
-	DefaultWorkloadsNamespace = "agent-sandbox-workloads"
-	DefaultSystemNamespace    = "ada-system"
-	DefaultGatewayDeployment  = "ada-gateway"
-	GatewayLastWakeAnnotation = "ada.io/last-wake"
-	DefaultTokenTTL           = 12 * time.Hour
+	DefaultWorkloadsNamespace     = "agent-sandbox-workloads"
+	DefaultSystemNamespace        = "ada-system"
+	DefaultGatewayDeployment      = "ada-gateway"
+	GatewaySecretsName            = "ada-gateway-secrets"
+	TailscaleOAuthClientIDKey     = "tailscale-oauth-client-id"
+	TailscaleOAuthClientSecretKey = "tailscale-oauth-client-secret"
+	GatewayLastWakeAnnotation     = "ada.io/last-wake"
+	DefaultTokenTTL               = 12 * time.Hour
 
 	defaultBaseImage        = "ghcr.io/leomcl/ada-base:latest"
+	defaultTailscaleImage   = "ghcr.io/tailscale/tailscale:stable"
 	defaultGatewayURL       = "http://ada-gateway.ada-system.svc:8080"
 	defaultRuntimeClassName = "gvisor"
 	defaultAccessMode       = "tty"
@@ -36,6 +40,7 @@ type Config struct {
 	Access           string          `json:"access"`
 	Harness          string          `json:"harness"`
 	Image            string          `json:"image"`
+	TailscaleImage   string          `json:"tailscaleImage,omitempty"`
 	Namespace        string          `json:"namespace"`
 	SystemNamespace  string          `json:"systemNamespace"`
 	GatewayURL       string          `json:"gatewayURL"`
@@ -52,6 +57,7 @@ func Defaults() Config {
 	return Config{
 		Access:           defaultAccessMode,
 		Image:            defaultBaseImage,
+		TailscaleImage:   defaultTailscaleImage,
 		Namespace:        DefaultWorkloadsNamespace,
 		SystemNamespace:  DefaultSystemNamespace,
 		GatewayURL:       defaultGatewayURL,

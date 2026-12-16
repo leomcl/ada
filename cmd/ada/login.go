@@ -30,6 +30,7 @@ import (
 
 const (
 	loginUsage = "usage: ada login --api-key <openai|anthropic|gemini> [--value <key>] [--system-namespace <ns>]\n" +
+		"       ada login --tailscale [--client-id <id>] [--client-secret <secret>] [--system-namespace <ns>]\n" +
 		"       ada login <antigravity|claude|codex> [--system-namespace <ns>] [--port-forward=true]"
 	antigravityCallbackPort = 51121
 	gatewayPodReadyTimeout  = 2 * time.Minute
@@ -37,6 +38,14 @@ const (
 	defaultKubeTimeout      = 15 * time.Second
 	restartedAtAnnotation   = "kubectl.kubernetes.io/restartedAt"
 )
+
+const tailscaleACLHint = `
+Make sure MagicDNS and HTTPS certificates are enabled in Tailscale, and add a tag:ada ACL:
+  "tagOwners": { "tag:ada": ["autogroup:admin"] },
+  "acls": [
+    { "action": "accept", "src": ["autogroup:member"], "dst": ["tag:ada:*"] }
+  ]
+`
 
 type apiKeyProvider struct {
 	name      string
@@ -80,12 +89,22 @@ func runLogin(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	apiKeyName := fs.String("api-key", "", "store a direct provider API key: openai, anthropic, or gemini")
 	apiKeyValue := fs.String("value", "", "API key value (defaults to provider env var or interactive prompt)")
+	tailscaleLogin := fs.Bool("tailscale", false, "store Tailscale OAuth client credentials for per-sandbox key minting")
+	tsClientID := fs.String("client-id", "", "Tailscale OAuth client ID (defaults to TS_OAUTH_CLIENT_ID or prompt)")
+	tsClientSecret := fs.String("client-secret", "", "Tailscale OAuth client secret (defaults to TS_OAUTH_CLIENT_SECRET or prompt)")
 	systemNs := fs.String("system-namespace", fullCfg.Install.SystemNamespace, "ada-gateway deployment namespace")
 	portForward := fs.Bool("port-forward", true, "forward OAuth callback port locally when required (antigravity)")
 
 	pos, err := parseFlags(fs, args, loginUsage)
 	if err != nil {
 		return err
+	}
+
+	if *tailscaleLogin {
+		if strings.TrimSpace(*apiKeyName) != "" || len(pos) != 0 {
+			return usageError{loginUsage}
+		}
+		return runTailscaleOAuthLogin(ctx, *systemNs, *tsClientID, *tsClientSecret)
 	}
 
 	if strings.TrimSpace(*apiKeyName) != "" {
@@ -99,6 +118,85 @@ func runLogin(ctx context.Context, args []string) error {
 		return usageError{loginUsage}
 	}
 	return runOAuthLogin(ctx, *systemNs, strings.ToLower(strings.TrimSpace(pos[0])), *portForward)
+}
+
+func runTailscaleOAuthLogin(ctx context.Context, systemNamespace, flagClientID, flagClientSecret string) error {
+	clientID, err := resolvePromptedValue("Tailscale OAuth client ID", "TS_OAUTH_CLIENT_ID", flagClientID, false, os.Stdin, os.Stderr)
+	if err != nil {
+		return err
+	}
+	clientSecret, err := resolvePromptedValue("Tailscale OAuth client secret", "TS_OAUTH_CLIENT_SECRET", flagClientSecret, true, os.Stdin, os.Stderr)
+	if err != nil {
+		return err
+	}
+
+	restCfg, err := loadKubeRestConfig()
+	if err != nil {
+		return err
+	}
+	kubeClient, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return fmt.Errorf("create kubernetes client: %w", err)
+	}
+
+	return applyTailscaleOAuthLogin(ctx, kubeClient, os.Stdout, systemNamespace, clientID, clientSecret)
+}
+
+func applyTailscaleOAuthLogin(ctx context.Context, kube kubernetes.Interface, w io.Writer, systemNamespace, clientID, clientSecret string) error {
+	if err := install.PatchGatewaySecretKeys(ctx, kube, systemNamespace, map[string]string{
+		install.TailscaleOAuthClientIDSecretKey:     clientID,
+		install.TailscaleOAuthClientSecretSecretKey: clientSecret,
+	}); err != nil {
+		return err
+	}
+	ns := strings.TrimSpace(systemNamespace)
+	if ns == "" {
+		ns = install.DefaultSystemNamespace
+	}
+	fmt.Fprintf(w, "updated %s and %s in %s/%s\n",
+		install.TailscaleOAuthClientIDSecretKey,
+		install.TailscaleOAuthClientSecretSecretKey,
+		ns,
+		install.GatewaySecretsName,
+	)
+
+	if err := restartGatewayIfRunning(ctx, kube, w, ns); err != nil {
+		return err
+	}
+	fmt.Fprint(w, tailscaleACLHint)
+	return nil
+}
+
+func resolvePromptedValue(label, envVar, flagValue string, secret bool, stdin *os.File, stderr io.Writer) (string, error) {
+	if val := strings.TrimSpace(flagValue); val != "" {
+		return val, nil
+	}
+	if val := strings.TrimSpace(os.Getenv(envVar)); val != "" {
+		return val, nil
+	}
+	if stdin != nil && term.IsTerminal(int(stdin.Fd())) {
+		fmt.Fprintf(stderr, "Enter %s: ", label)
+		if secret {
+			raw, err := term.ReadPassword(int(stdin.Fd()))
+			fmt.Fprintln(stderr)
+			if err != nil {
+				return "", fmt.Errorf("read %s: %w", label, err)
+			}
+			if val := strings.TrimSpace(string(raw)); val != "" {
+				return val, nil
+			}
+			return "", fmt.Errorf("%s must not be empty", label)
+		}
+		line, err := bufio.NewReader(stdin).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", fmt.Errorf("read %s: %w", label, err)
+		}
+		if val := strings.TrimSpace(line); val != "" {
+			return val, nil
+		}
+		return "", fmt.Errorf("%s must not be empty", label)
+	}
+	return "", fmt.Errorf("%s required: set %s or pass flag", label, envVar)
 }
 
 func runAPIKeyLogin(ctx context.Context, systemNamespace, providerName, flagValue string) error {
@@ -144,22 +242,25 @@ func applyAPIKeyLogin(ctx context.Context, kube kubernetes.Interface, w io.Write
 		ns = install.DefaultSystemNamespace
 	}
 	fmt.Fprintf(w, "updated %s in %s/%s\n", spec.secretKey, ns, install.GatewaySecretsName)
+	return restartGatewayIfRunning(ctx, kube, w, ns)
+}
 
-	deploy, err := kube.AppsV1().Deployments(ns).Get(ctx, sandbox.DefaultGatewayDeployment, metav1.GetOptions{})
+func restartGatewayIfRunning(ctx context.Context, kube kubernetes.Interface, w io.Writer, systemNamespace string) error {
+	deploy, err := kube.AppsV1().Deployments(systemNamespace).Get(ctx, sandbox.DefaultGatewayDeployment, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
-		return fmt.Errorf("get deployment %s/%s: %w", ns, sandbox.DefaultGatewayDeployment, err)
+		return fmt.Errorf("get deployment %s/%s: %w", systemNamespace, sandbox.DefaultGatewayDeployment, err)
 	}
 	if desiredReplicas(deploy) == 0 {
 		return nil
 	}
 
-	if err := restartGatewayDeployment(ctx, kube, ns); err != nil {
+	if err := restartGatewayDeployment(ctx, kube, systemNamespace); err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "triggered rollout restart of %s/%s\n", ns, sandbox.DefaultGatewayDeployment)
+	fmt.Fprintf(w, "triggered rollout restart of %s/%s\n", systemNamespace, sandbox.DefaultGatewayDeployment)
 	return nil
 }
 

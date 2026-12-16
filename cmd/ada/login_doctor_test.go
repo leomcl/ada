@@ -366,6 +366,101 @@ func TestDoctorHelmManagedControllerWarnsNotFails(t *testing.T) {
 	}
 }
 
+func TestApplyTailscaleOAuthLoginAndDoctorStatus(t *testing.T) {
+	ctx := context.Background()
+
+	kube := fake.NewClientset(
+		readyControllerDeployment(),
+		isolationNetPol(),
+		gatewayDeployment(1, 1, "v0.2.0", false),
+		signingKeySecret(),
+		gatewaySecrets(map[string][]byte{
+			install.GitHubPATSecretKey: []byte("ghp_ok"),
+			"gemini-api-key":           []byte("gm-ok"),
+		}),
+	)
+	kube.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &version.Info{GitVersion: "v1.32.0"}
+	dyn := newDoctorFakeDynamic(t, true, 0)
+
+	var loginOut bytes.Buffer
+	if err := applyTailscaleOAuthLogin(ctx, kube, &loginOut, install.DefaultSystemNamespace, "cid-abc", "csec-xyz"); err != nil {
+		t.Fatalf("applyTailscaleOAuthLogin: %v", err)
+	}
+	if !strings.Contains(loginOut.String(), "triggered rollout restart") {
+		t.Fatalf("expected rollout restart when gateway is running:\n%s", loginOut.String())
+	}
+	if !strings.Contains(loginOut.String(), "tag:ada") {
+		t.Fatalf("expected tag:ada ACL hint in output:\n%s", loginOut.String())
+	}
+
+	sec, err := kube.CoreV1().Secrets(install.DefaultSystemNamespace).Get(ctx, install.GatewaySecretsName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get gateway secrets: %v", err)
+	}
+	if string(sec.Data[install.TailscaleOAuthClientIDSecretKey]) != "cid-abc" ||
+		string(sec.Data[install.TailscaleOAuthClientSecretSecretKey]) != "csec-xyz" {
+		t.Fatalf("unexpected tailscale OAuth secret data: %+v", sec.Data)
+	}
+
+	runner := doctorRunner{
+		kube:               kube,
+		dynamic:            dyn,
+		workloadsNamespace: install.DefaultWorkloadsNamespace,
+		systemNamespace:    install.DefaultSystemNamespace,
+		cliVersion:         "v0.2.0",
+	}
+	var docOut bytes.Buffer
+	if err := reportDoctorResults(&docOut, runner.run(ctx)); err != nil {
+		t.Fatalf("doctor failed: %v\n%s", err, docOut.String())
+	}
+	if !strings.Contains(docOut.String(), "tailscale=oauth") {
+		t.Fatalf("expected tailscale=oauth in doctor output:\n%s", docOut.String())
+	}
+}
+
+func TestDoctorWarnsOnIncompleteTailscaleOAuth(t *testing.T) {
+	ctx := context.Background()
+	kube := fake.NewClientset(
+		readyControllerDeployment(),
+		isolationNetPol(),
+		gatewayDeployment(0, 0, "v0.2.0", false),
+		signingKeySecret(),
+		gatewaySecrets(map[string][]byte{
+			install.GitHubPATSecretKey:              []byte("ghp_ok"),
+			"gemini-api-key":                        []byte("gm-ok"),
+			install.TailscaleOAuthClientIDSecretKey: []byte("cid-only"),
+		}),
+	)
+	kube.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &version.Info{GitVersion: "v1.32.0"}
+	dyn := newDoctorFakeDynamic(t, true, 0)
+
+	runner := doctorRunner{
+		kube:               kube,
+		dynamic:            dyn,
+		workloadsNamespace: install.DefaultWorkloadsNamespace,
+		systemNamespace:    install.DefaultSystemNamespace,
+		cliVersion:         "v0.2.0",
+	}
+	var docOut bytes.Buffer
+	if err := reportDoctorResults(&docOut, runner.run(ctx)); err != nil {
+		t.Fatalf("expected warn not fail: %v\n%s", err, docOut.String())
+	}
+	if !strings.Contains(docOut.String(), "[WARN] secrets:") {
+		t.Fatalf("expected WARN on incomplete tailscale OAuth:\n%s", docOut.String())
+	}
+}
+
+func TestParseFullConfigRejectsTailscaleOAuthSecrets(t *testing.T) {
+	for _, yamlText := range []string{
+		"tailscaleOAuthClientID: cid\n",
+		"gateway:\n  tailscale:\n    tsOAuthClientSecret: sec\n",
+	} {
+		if _, err := parseFullConfig([]byte(yamlText), "ada.yaml"); err == nil {
+			t.Fatalf("expected error for secret key in %q", yamlText)
+		}
+	}
+}
+
 func newDoctorFakeDynamic(t *testing.T, withCRD bool, sandboxCount int) *dynamicfake.FakeDynamicClient {
 	t.Helper()
 	scheme := runtime.NewScheme()

@@ -60,6 +60,30 @@ spec:
     pods: "{{ .MaxSandboxes }}"
 ---
 apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ada-tailscale-serve
+  namespace: {{ printf "%q" .WorkloadsNamespace }}
+data:
+  serve.json: |
+    {
+      "TCP": {
+        "443": {
+          "HTTPS": true
+        }
+      },
+      "Web": {
+        "${TS_CERT_DOMAIN}:443": {
+          "Handlers": {
+            "/": {
+              "Proxy": "unix:/tmp/rex-serve/serve.sock"
+            }
+          }
+        }
+      }
+    }
+---
+apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ printf "%q" .SystemNamespace }}
@@ -236,6 +260,18 @@ spec:
                 secretKeyRef:
                   name: ada-gateway-secrets
                   key: gemini-api-key
+                  optional: true
+            - name: TS_OAUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: ada-gateway-secrets
+                  key: tailscale-oauth-client-id
+                  optional: true
+            - name: TS_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ada-gateway-secrets
+                  key: tailscale-oauth-client-secret
                   optional: true
 {{- if .CLIProxyEnabled }}
             - name: CLIPROXY_API_KEY

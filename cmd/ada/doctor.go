@@ -362,10 +362,25 @@ func (d doctorRunner) checkSecrets(ctx context.Context, gwDeploy *appsv1.Deploym
 		}
 	}
 
+	hasTSID := install.HasSecretKey(gwSecrets.Data, install.TailscaleOAuthClientIDSecretKey)
+	hasTSSecret := install.HasSecretKey(gwSecrets.Data, install.TailscaleOAuthClientSecretSecretKey)
+	if hasTSID != hasTSSecret {
+		return checkResult{
+			Name:    "secrets",
+			Status:  checkWarn,
+			Message: fmt.Sprintf("ada-signing-key, github-pat, providers=[%s]; incomplete tailscale OAuth credentials (run `ada login --tailscale`)", strings.Join(providers, ", ")),
+		}
+	}
+
+	msg := fmt.Sprintf("ada-signing-key, github-pat, providers=[%s]", strings.Join(providers, ", "))
+	if hasTSID && hasTSSecret {
+		msg += ", tailscale=oauth"
+	}
+
 	return checkResult{
 		Name:    "secrets",
 		Status:  checkPass,
-		Message: fmt.Sprintf("ada-signing-key, github-pat, providers=[%s]", strings.Join(providers, ", ")),
+		Message: msg,
 	}
 }
 

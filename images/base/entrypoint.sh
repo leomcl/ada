@@ -190,9 +190,18 @@ fi
 
 case "$access" in
 	rex)
+		if [ -d /tmp/rex-serve ]; then
+			touch /tmp/ada-ready
+			exec rex server run \
+				--extra-listen tailnet-serve:///tmp/rex-serve/serve.sock \
+				--tailnet-allow-identified
+		fi
 		if [ -S /tmp/tailscale/tailscaled.sock ]; then
 			touch /tmp/ada-ready
-			exec rex server run --tailscaled-socket=/tmp/tailscale/tailscaled.sock --extra-listen=tailnet
+			exec rex server run \
+				--tailscaled-socket=/tmp/tailscale/tailscaled.sock \
+				--extra-listen=tailnet \
+				--tailnet-allow-identified
 		fi
 		if [ -n "$ts_authkey" ]; then
 			mkdir -p /tmp/tailscale
@@ -203,7 +212,8 @@ case "$access" in
 				--tailscale \
 				--tailscale-hostname="${ADA_SANDBOX_NAME:-$(hostname)}" \
 				--tailscale-auth-key-file=/tmp/tailscale/authkey \
-				--tailscale-advertise-tag="${TS_TAGS:-tag:ada}"
+				--tailscale-advertise-tag="${TS_TAGS:-tag:ada}" \
+				--tailscale-allow-tailnet-members
 		fi
 		touch /tmp/ada-ready
 		exec rex server run

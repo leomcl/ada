@@ -51,23 +51,43 @@ func main() {
 		log.Fatalf("create dynamic kubernetes client: %v", err)
 	}
 
+	secrets := gateway.Secrets{
+		SigningKey:                 signingKey,
+		GitHubPAT:                  os.Getenv("GITHUB_PAT"),
+		CLIProxyAPIKey:             os.Getenv("CLIPROXY_API_KEY"),
+		OpenAIAPIKey:               os.Getenv("OPENAI_API_KEY"),
+		AnthropicAPIKey:            os.Getenv("ANTHROPIC_API_KEY"),
+		GoogleAPIKey:               os.Getenv("GEMINI_API_KEY"),
+		TailscaleOAuthClientID:     strings.TrimSpace(os.Getenv("TS_OAUTH_CLIENT_ID")),
+		TailscaleOAuthClientSecret: strings.TrimSpace(os.Getenv("TS_OAUTH_CLIENT_SECRET")),
+	}
+
+	var tailscaleMinter gateway.TailscaleKeyMinter
+	switch {
+	case secrets.TailscaleOAuthClientID != "" && secrets.TailscaleOAuthClientSecret != "":
+		minter, minterErr := gateway.NewTailscaleOAuthMinter(gateway.TailscaleOAuthConfig{
+			APIBaseURL:   settings.Tailscale.APIBaseURL,
+			ClientID:     secrets.TailscaleOAuthClientID,
+			ClientSecret: secrets.TailscaleOAuthClientSecret,
+			Tags:         settings.Tailscale.Tags,
+		})
+		if minterErr != nil {
+			log.Fatalf("init tailscale OAuth minter: %v", minterErr)
+		}
+		tailscaleMinter = minter
+	case secrets.TailscaleOAuthClientID != "" || secrets.TailscaleOAuthClientSecret != "":
+		log.Printf("warning: only one of TS_OAUTH_CLIENT_ID / TS_OAUTH_CLIENT_SECRET is set; tailscale auth key minting disabled")
+	}
+
 	controller, err := gateway.NewSandboxController(gateway.SandboxControllerConfig{
-		Namespace:  settings.WorkloadsNamespace,
-		SigningKey: signingKey,
-		Kube:       kubeClient,
-		Dynamic:    dynamicClient,
+		Namespace:       settings.WorkloadsNamespace,
+		SigningKey:      signingKey,
+		Kube:            kubeClient,
+		Dynamic:         dynamicClient,
+		TailscaleMinter: tailscaleMinter,
 	})
 	if err != nil {
 		log.Fatalf("init sandbox controller: %v", err)
-	}
-
-	secrets := gateway.Secrets{
-		SigningKey:      signingKey,
-		GitHubPAT:       os.Getenv("GITHUB_PAT"),
-		CLIProxyAPIKey:  os.Getenv("CLIPROXY_API_KEY"),
-		OpenAIAPIKey:    os.Getenv("OPENAI_API_KEY"),
-		AnthropicAPIKey: os.Getenv("ANTHROPIC_API_KEY"),
-		GoogleAPIKey:    os.Getenv("GEMINI_API_KEY"),
 	}
 
 	handler, err := gateway.NewHandler(gateway.Config{
@@ -122,11 +142,12 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("ada-gateway listening on %s (workloadsNamespace=%s, scaleToZero=%t, cliproxy=%t, directProviders=%v)",
+		log.Printf("ada-gateway listening on %s (workloadsNamespace=%s, scaleToZero=%t, cliproxy=%t, tailscaleOAuth=%t, directProviders=%v)",
 			settings.ListenAddr,
 			settings.WorkloadsNamespace,
 			settings.ScaleToZero.Enabled,
 			settings.CLIProxy.Enabled,
+			tailscaleMinter != nil,
 			configuredDirectProviders(secrets),
 		)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

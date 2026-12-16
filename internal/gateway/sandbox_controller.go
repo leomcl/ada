@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/kubernetes"
@@ -30,23 +31,27 @@ type SandboxStore interface {
 }
 
 type SandboxControllerConfig struct {
-	Namespace  string
-	SigningKey []byte
-	Kube       kubernetes.Interface
-	Dynamic    dynamic.Interface
-	Now        func() time.Time
+	Namespace       string
+	SigningKey      []byte
+	Kube            kubernetes.Interface
+	Dynamic         dynamic.Interface
+	TailscaleMinter TailscaleKeyMinter
+	Now             func() time.Time
 }
 
 type SandboxController struct {
-	namespace    string
-	signingKey   []byte
-	kube         kubernetes.Interface
-	dynamic      dynamic.Interface
-	informer     cache.SharedIndexInformer
-	queue        workqueue.TypedRateLimitingInterface[string]
-	now          func() time.Time
-	activityMu   sync.Mutex
-	lastActivity time.Time
+	namespace       string
+	signingKey      []byte
+	kube            kubernetes.Interface
+	dynamic         dynamic.Interface
+	tailscaleMinter TailscaleKeyMinter
+	informer        cache.SharedIndexInformer
+	queue           workqueue.TypedRateLimitingInterface[string]
+	now             func() time.Time
+	activityMu      sync.Mutex
+	lastActivity    time.Time
+	tailscaleMu     sync.Mutex
+	mintedTailscale map[types.UID]bool
 }
 
 func NewSandboxController(cfg SandboxControllerConfig) (*SandboxController, error) {
@@ -79,13 +84,15 @@ func NewSandboxController(cfg SandboxControllerConfig) (*SandboxController, erro
 	)
 
 	c := &SandboxController{
-		namespace:  namespace,
-		signingKey: bytes.Clone(signingKey),
-		kube:       cfg.Kube,
-		dynamic:    cfg.Dynamic,
-		informer:   genericInformer.Informer(),
-		queue:      workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-		now:        nowFn,
+		namespace:       namespace,
+		signingKey:      bytes.Clone(signingKey),
+		kube:            cfg.Kube,
+		dynamic:         cfg.Dynamic,
+		tailscaleMinter: cfg.TailscaleMinter,
+		informer:        genericInformer.Informer(),
+		queue:           workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
+		now:             nowFn,
+		mintedTailscale: map[types.UID]bool{},
 	}
 
 	if _, err := c.informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -112,8 +119,11 @@ func NewSandboxController(cfg SandboxControllerConfig) (*SandboxController, erro
 		},
 		DeleteFunc: func(obj any) {
 			u := unstructuredFromDeleted(obj)
-			if u != nil && isOperatingModeRunning(u) {
-				c.recordActivity()
+			if u != nil {
+				c.forgetMintedTailscale(u.GetUID())
+				if isOperatingModeRunning(u) {
+					c.recordActivity()
+				}
 			}
 		},
 	}); err != nil {
@@ -230,11 +240,11 @@ func (c *SandboxController) processNextItem(ctx context.Context) bool {
 	}
 	defer c.queue.Done(name)
 
-	if err := c.reconcileTokenSecret(ctx, name); err != nil {
+	if err := c.reconcileSandboxSecrets(ctx, name); err != nil {
 		if ctx.Err() != nil {
 			return false
 		}
-		log.Printf("reconcile token secret for sandbox %s: %v", name, err)
+		log.Printf("reconcile secrets for sandbox %s: %v", name, err)
 		c.queue.AddRateLimited(name)
 		return true
 	}
@@ -242,7 +252,7 @@ func (c *SandboxController) processNextItem(ctx context.Context) bool {
 	return true
 }
 
-func (c *SandboxController) reconcileTokenSecret(ctx context.Context, name string) error {
+func (c *SandboxController) reconcileSandboxSecrets(ctx context.Context, name string) error {
 	u, ok := c.getCachedUnstructured(name)
 	if !ok || !isActiveUnstructured(u) {
 		return nil
@@ -253,6 +263,13 @@ func (c *SandboxController) reconcileTokenSecret(ctx context.Context, name strin
 		return fmt.Errorf("decode sandbox %s: %w", name, err)
 	}
 
+	if err := c.reconcileTokenSecret(ctx, sb); err != nil {
+		return err
+	}
+	return c.reconcileTailscaleSecret(ctx, sb)
+}
+
+func (c *SandboxController) reconcileTokenSecret(ctx context.Context, sb *sandbox.Sandbox) error {
 	repo := sandbox.Repo(sb)
 	if !sandbox.ValidRepo(repo) {
 		log.Printf("skip token mint for sandbox %s: invalid repo annotation %q", sb.Name, repo)
@@ -278,10 +295,55 @@ func (c *SandboxController) reconcileTokenSecret(ctx context.Context, name strin
 		return fmt.Errorf("mint sandbox token: %w", err)
 	}
 
-	secretObj := &corev1.Secret{
+	secretObj := sandboxOwnedSecret(c.namespace, sandbox.TokenSecretName(sb.Name), sb, map[string][]byte{
+		sandbox.TokenSecretKey: []byte(mintedToken),
+	})
+
+	if _, err := c.kube.CoreV1().Secrets(c.namespace).Create(ctx, secretObj, metav1.CreateOptions{}); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
+		return fmt.Errorf("create token secret %s/%s: %w", c.namespace, secretObj.Name, err)
+	}
+	return nil
+}
+
+func (c *SandboxController) reconcileTailscaleSecret(ctx context.Context, sb *sandbox.Sandbox) error {
+	if !sandbox.NeedsTailscaleMint(sb) {
+		return nil
+	}
+	if c.tailscaleMinter == nil {
+		log.Printf("skip tailscale auth key mint for sandbox %s: tailscale OAuth is not configured", sb.Name)
+		return nil
+	}
+	if c.hasMintedTailscale(sb.UID) {
+		return nil
+	}
+
+	authKey, err := c.tailscaleMinter.MintAuthKey(ctx, sb.Name)
+	if err != nil {
+		return fmt.Errorf("mint tailscale auth key for %s: %w", sb.Name, err)
+	}
+
+	secretObj := sandboxOwnedSecret(c.namespace, sandbox.TailscaleSecretName(sb.Name), sb, map[string][]byte{
+		sandbox.TailscaleSecretKey: []byte(authKey),
+	})
+	if _, err := c.kube.CoreV1().Secrets(c.namespace).Create(ctx, secretObj, metav1.CreateOptions{}); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			c.markMintedTailscale(sb.UID)
+			return nil
+		}
+		return fmt.Errorf("create tailscale secret %s/%s: %w", c.namespace, secretObj.Name, err)
+	}
+	c.markMintedTailscale(sb.UID)
+	return nil
+}
+
+func sandboxOwnedSecret(namespace, secretName string, sb *sandbox.Sandbox, data map[string][]byte) *corev1.Secret {
+	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      sandbox.TokenSecretName(sb.Name),
-			Namespace: c.namespace,
+			Name:      secretName,
+			Namespace: namespace,
 			Labels: map[string]string{
 				sandbox.ManagedByLabel:   sandbox.ManagedByValue,
 				sandbox.SandboxNameLabel: sb.Name,
@@ -296,16 +358,33 @@ func (c *SandboxController) reconcileTokenSecret(ctx context.Context, name strin
 			},
 		},
 		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			sandbox.TokenSecretKey: []byte(mintedToken),
-		},
+		Data: data,
 	}
+}
 
-	if _, err := c.kube.CoreV1().Secrets(c.namespace).Create(ctx, secretObj, metav1.CreateOptions{}); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			return nil
-		}
-		return fmt.Errorf("create token secret %s/%s: %w", c.namespace, secretObj.Name, err)
+func (c *SandboxController) hasMintedTailscale(uid types.UID) bool {
+	if uid == "" {
+		return false
 	}
-	return nil
+	c.tailscaleMu.Lock()
+	defer c.tailscaleMu.Unlock()
+	return c.mintedTailscale[uid]
+}
+
+func (c *SandboxController) markMintedTailscale(uid types.UID) {
+	if uid == "" {
+		return
+	}
+	c.tailscaleMu.Lock()
+	c.mintedTailscale[uid] = true
+	c.tailscaleMu.Unlock()
+}
+
+func (c *SandboxController) forgetMintedTailscale(uid types.UID) {
+	if uid == "" {
+		return
+	}
+	c.tailscaleMu.Lock()
+	delete(c.mintedTailscale, uid)
+	c.tailscaleMu.Unlock()
 }

@@ -172,16 +172,32 @@ func ensureGatewaySecrets(ctx context.Context, kube kubernetes.Interface, namesp
 }
 
 func PatchProviderAPIKey(ctx context.Context, kube kubernetes.Interface, systemNamespace, secretKey, apiKey string) error {
-	ns := stringOrDefault(systemNamespace, DefaultSystemNamespace)
 	trimmed := strings.TrimSpace(apiKey)
 	if trimmed == "" {
 		return fmt.Errorf("api key for %s must not be empty", secretKey)
 	}
+	return PatchGatewaySecretKeys(ctx, kube, systemNamespace, map[string]string{
+		secretKey: trimmed,
+	})
+}
+
+func PatchGatewaySecretKeys(ctx context.Context, kube kubernetes.Interface, systemNamespace string, values map[string]string) error {
+	ns := stringOrDefault(systemNamespace, DefaultSystemNamespace)
+	if len(values) == 0 {
+		return fmt.Errorf("at least one secret key is required")
+	}
+
+	encoded := make(map[string]string, len(values))
+	for k, v := range values {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return fmt.Errorf("value for %s must not be empty", k)
+		}
+		encoded[k] = base64.StdEncoding.EncodeToString([]byte(trimmed))
+	}
 
 	patch, err := json.Marshal(map[string]any{
-		"data": map[string]string{
-			secretKey: base64.StdEncoding.EncodeToString([]byte(trimmed)),
-		},
+		"data": encoded,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal secret patch: %w", err)
