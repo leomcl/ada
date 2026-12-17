@@ -32,8 +32,6 @@ const (
 	gkeSpotNodeSelectorKey      = "cloud.google.com/gke-spot"
 	defaultGitAuthorName        = "Ada"
 	defaultGitAuthorEmail       = "ada@localhost"
-	rexServeVolumeName          = "rex-serve"
-	rexServeMountPath           = "/tmp/rex-serve"
 	tailscaleStateVolumeName    = "tailscale-state"
 	tailscaleStateMountPath     = "/tmp/tailscale-state"
 	tailscaleRunVolumeName      = "tailscale-run"
@@ -160,16 +158,8 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 	var volumes []corev1.Volume
 
 	if cfg.Access == "rex" {
-		containers[0].VolumeMounts = append(containers[0].VolumeMounts, corev1.VolumeMount{
-			Name:      rexServeVolumeName,
-			MountPath: rexServeMountPath,
-		})
 		initContainers = append(initContainers, buildTailscaleSidecar(cfg, sandboxName))
 		volumes = append(volumes,
-			corev1.Volume{
-				Name:         rexServeVolumeName,
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-			},
 			corev1.Volume{
 				Name:         tailscaleStateVolumeName,
 				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
@@ -317,8 +307,9 @@ func buildTailscaleSidecar(cfg Config, sandboxName string) corev1.Container {
 	}
 
 	sidecarResources := corev1.ResourceList{
-		corev1.ResourceCPU:    resource.MustParse("100m"),
-		corev1.ResourceMemory: resource.MustParse("256Mi"),
+		corev1.ResourceCPU:              resource.MustParse("100m"),
+		corev1.ResourceMemory:           resource.MustParse("256Mi"),
+		corev1.ResourceEphemeralStorage: resource.MustParse("256Mi"),
 	}
 
 	return corev1.Container{
@@ -346,7 +337,6 @@ func buildTailscaleSidecar(cfg Config, sandboxName string) corev1.Container {
 			{Name: "TS_ENABLE_HEALTH_CHECK", Value: "true"},
 		},
 		VolumeMounts: []corev1.VolumeMount{
-			{Name: rexServeVolumeName, MountPath: rexServeMountPath},
 			{Name: tailscaleServeVolumeName, MountPath: tailscaleServeMountPath, ReadOnly: true},
 			{Name: tailscaleStateVolumeName, MountPath: tailscaleStateMountPath},
 			{Name: tailscaleRunVolumeName, MountPath: tailscaleRunMountPath},

@@ -47,8 +47,8 @@ func TestParseFullConfigRejectsSecretFields(t *testing.T) {
 		wantPart string
 	}{
 		{raw: "githubPAT: ghp_leak\n", wantPart: "githubPAT"},
-		{raw: "tailscaleAuthKey: tskey-leak\n", wantPart: "tailscaleAuthKey"},
-		{raw: "tailscale_auth_key: tskey-leak\n", wantPart: "tailscale_auth_key"},
+		{raw: "tailscaleAuthKey: dummy-key\n", wantPart: "tailscaleAuthKey"},
+		{raw: "tailscale_auth_key: dummy-key\n", wantPart: "tailscale_auth_key"},
 		{raw: "gateway:\n  openai_api_key: sk-leak\n", wantPart: "gateway.openai_api_key"},
 		{raw: "secrets:\n  signingKey: abc\n", wantPart: "secrets"},
 		{raw: "items:\n  - apiKey: sk-leak\n", wantPart: "items[0].apiKey"},

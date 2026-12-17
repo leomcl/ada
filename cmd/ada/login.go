@@ -40,7 +40,8 @@ const (
 )
 
 const tailscaleACLHint = `
-Make sure your Tailscale OAuth client has Auth Keys write scope (Devices -> Core -> Write) for tag:ada,
+Make sure your Tailscale OAuth client (Settings -> Trust credentials -> Credential -> OAuth)
+has Auth Keys write scope (Keys -> Auth Keys -> Write) for tag:ada,
 MagicDNS and HTTPS certificates are enabled, and your Tailscale ACL includes:
   "tagOwners": { "tag:ada": ["autogroup:admin"] },
   "acls": [

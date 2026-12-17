@@ -124,7 +124,7 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 	cfg.Access = "rex"
 	cfg.Harness = "claude"
 	cfg.Spot = true
-	cfg.TailscaleAuthKey = "tskey-ephemeral-1"
+	cfg.TailscaleAuthKey = "dummy-tailscale-ephemeral-1"
 
 	sb, err := client.Create(ctx, cfg)
 	if err != nil {
@@ -145,7 +145,7 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get created tailscale secret: %v", err)
 	}
-	if gotTS := string(secret.Data[TailscaleSecretKey]); gotTS != "tskey-ephemeral-1" {
+	if gotTS := string(secret.Data[TailscaleSecretKey]); gotTS != "dummy-tailscale-ephemeral-1" {
 		t.Fatalf("secret ts-authkey: got %q", gotTS)
 	}
 	if _, hasToken := secret.Data[TokenSecretKey]; hasToken {
@@ -208,7 +208,7 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 	wantResources := map[corev1.ResourceName]string{
 		corev1.ResourceCPU:              "2",
 		corev1.ResourceMemory:           "4Gi",
-		corev1.ResourceEphemeralStorage: "10Gi",
+		corev1.ResourceEphemeralStorage: "9Gi",
 	}
 	for resName, wantQty := range wantResources {
 		want := resource.MustParse(wantQty)
@@ -263,6 +263,9 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 	if gotMem := sidecar.Resources.Limits[corev1.ResourceMemory]; !gotMem.Equal(resource.MustParse("256Mi")) {
 		t.Fatalf("sidecar memory limit: got %s, want 256Mi", gotMem.String())
 	}
+	if gotDisk := sidecar.Resources.Requests[corev1.ResourceEphemeralStorage]; !gotDisk.Equal(resource.MustParse("256Mi")) {
+		t.Fatalf("sidecar ephemeral-storage request: got %s, want 256Mi", gotDisk.String())
+	}
 	if sidecar.SecurityContext == nil ||
 		sidecar.SecurityContext.ReadOnlyRootFilesystem == nil || !*sidecar.SecurityContext.ReadOnlyRootFilesystem ||
 		sidecar.SecurityContext.AllowPrivilegeEscalation == nil || *sidecar.SecurityContext.AllowPrivilegeEscalation ||
@@ -299,8 +302,8 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 			t.Fatalf("sidecar env %s: got %q (present=%v), want %q", k, ev.Value, ok, wantVal)
 		}
 	}
-	if len(container.VolumeMounts) != 1 || container.VolumeMounts[0].MountPath != rexServeMountPath {
-		t.Fatalf("expected sandbox container to mount only %s, got %+v", rexServeMountPath, container.VolumeMounts)
+	if len(container.VolumeMounts) != 0 {
+		t.Fatalf("expected sandbox container to mount no Tailscale volumes, got %+v", container.VolumeMounts)
 	}
 
 	wantPlain := map[string]string{
@@ -406,7 +409,7 @@ func TestCreateDoesNotLeaveSecretOnSandboxError(t *testing.T) {
 	cfg := Defaults()
 	cfg.Repo = "leomcl/ada"
 	cfg.SandboxName = "ada-fail"
-	cfg.TailscaleAuthKey = "tskey-1"
+	cfg.TailscaleAuthKey = "dummy-tailscale-1"
 
 	if _, err := client.Create(ctx, cfg); err == nil {
 		t.Fatal("expected error when sandbox creation fails")
@@ -429,7 +432,7 @@ func TestCreateCleansUpSandboxOnTailscaleSecretError(t *testing.T) {
 	cfg.Repo = "leomcl/ada"
 	cfg.SandboxName = "ada-secret-fail"
 	cfg.Access = "rex"
-	cfg.TailscaleAuthKey = "tskey-1"
+	cfg.TailscaleAuthKey = "dummy-tailscale-1"
 
 	if _, err := client.Create(ctx, cfg); err == nil {
 		t.Fatal("expected error when secret creation fails")
@@ -649,7 +652,7 @@ func TestCreateNonRexDoesNotCreateUnusedTailscaleSecret(t *testing.T) {
 	cfg.Repo = "leomcl/ada"
 	cfg.Access = "tty"
 	cfg.SandboxName = "ada-tty-with-ts-env"
-	cfg.TailscaleAuthKey = "tskey-should-not-create"
+	cfg.TailscaleAuthKey = "dummy-tailscale-unused"
 
 	sb, err := client.Create(ctx, cfg)
 	if err != nil {

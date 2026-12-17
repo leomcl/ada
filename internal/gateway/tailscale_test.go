@@ -90,7 +90,7 @@ func TestTailscaleOAuthMinterCachesTokenAndRetries401(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"key": "tskey-auth-minted-" + string(rune('0'+callNum)),
+				"key": "dummy-tailscale-minted-" + string(rune('0'+callNum)),
 			})
 		default:
 			http.NotFound(w, r)
@@ -114,7 +114,7 @@ func TestTailscaleOAuthMinterCachesTokenAndRetries401(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MintAuthKey #1: %v", err)
 	}
-	if key1 != "tskey-auth-minted-1" {
+	if key1 != "dummy-tailscale-minted-1" {
 		t.Fatalf("key1: got %q", key1)
 	}
 
@@ -122,7 +122,7 @@ func TestTailscaleOAuthMinterCachesTokenAndRetries401(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MintAuthKey #2: %v", err)
 	}
-	if key2 != "tskey-auth-minted-2" {
+	if key2 != "dummy-tailscale-minted-2" {
 		t.Fatalf("key2: got %q", key2)
 	}
 	if got := oauthCalls.Load(); got != 1 {
@@ -134,7 +134,7 @@ func TestTailscaleOAuthMinterCachesTokenAndRetries401(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MintAuthKey #3 after 401: %v", err)
 	}
-	if key3 != "tskey-auth-minted-4" {
+	if key3 != "dummy-tailscale-minted-4" {
 		t.Fatalf("key3: got %q", key3)
 	}
 	if got := oauthCalls.Load(); got != 2 {
@@ -204,7 +204,7 @@ func TestSandboxControllerMintsTailscaleSecretAndSkipsExpiredInvalidOrReady(t *t
 
 	kubeClient := kubefake.NewSimpleClientset()
 	dynamicClient := newFakeDynamicClient(t, rexObj, expiredObj, invalidRepoObj, readyObj, ttyObj)
-	minter := &stubTailscaleMinter{key: "tskey-auth-ephemeral-abc"}
+	minter := &stubTailscaleMinter{key: "dummy-tailscale-ephemeral-abc"}
 
 	startTestController(t, SandboxControllerConfig{
 		Namespace:       DefaultWorkloadsNamespace,
@@ -232,8 +232,8 @@ func TestSandboxControllerMintsTailscaleSecretAndSkipsExpiredInvalidOrReady(t *t
 	if err != nil {
 		t.Fatalf("get sb-rex tailscale secret: %v", err)
 	}
-	if got := string(tsSecret.Data[sandbox.TailscaleSecretKey]); got != "tskey-auth-ephemeral-abc" {
-		t.Fatalf("tailscale secret key: got %q, want tskey-auth-ephemeral-abc", got)
+	if got := string(tsSecret.Data[sandbox.TailscaleSecretKey]); got != "dummy-tailscale-ephemeral-abc" {
+		t.Fatalf("tailscale secret key: got %q, want dummy-tailscale-ephemeral-abc", got)
 	}
 	if len(tsSecret.OwnerReferences) != 1 || tsSecret.OwnerReferences[0].Name != "sb-rex" {
 		t.Fatalf("unexpected ownerReferences on tailscale secret: %+v", tsSecret.OwnerReferences)

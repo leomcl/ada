@@ -253,7 +253,7 @@ func TestRenderTailscaleServeConfigMapAndOAuthEnv(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("expected data.serve.json in %s, found=%v err=%v", TailscaleServeConfigMapName, found, err)
 	}
-	if !strings.Contains(serveJSON, "${TS_CERT_DOMAIN}:443") || !strings.Contains(serveJSON, "unix:/tmp/rex-serve/serve.sock") {
+	if !strings.Contains(serveJSON, "${TS_CERT_DOMAIN}:443") || !strings.Contains(serveJSON, "http://127.0.0.1:7297") {
 		t.Fatalf("unexpected serve.json content:\n%s", serveJSON)
 	}
 
