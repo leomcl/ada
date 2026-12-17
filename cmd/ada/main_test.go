@@ -66,7 +66,7 @@ ttl: 6h
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	t.Setenv("TS_AUTHKEY", "tskey-from-env")
+	t.Setenv("TS_AUTHKEY", "dummy-tailscale-env")
 	cfg, err := loadConfig()
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
@@ -82,11 +82,11 @@ ttl: 6h
 
 	// newUpFlags picks up TS_AUTHKEY and lets CLI flags override YAML and env (including empty values).
 	fs, opts := newUpFlags(&cfg)
-	if cfg.TailscaleAuthKey != "tskey-from-env" {
-		t.Fatalf("TailscaleAuthKey env default: got %q, want tskey-from-env", cfg.TailscaleAuthKey)
+	if cfg.TailscaleAuthKey != "dummy-tailscale-env" {
+		t.Fatalf("TailscaleAuthKey env default: got %q, want dummy-tailscale-env", cfg.TailscaleAuthKey)
 	}
 
-	if _, err := parseFlags(fs, []string{"--branch", "feat/new", "--no-wip", "--no-exit-prompt", "--access", "tty", "--harness", "", "--system-namespace", "", "--runtime-class", "", "--cpu", "1", "--memory", "2Gi", "--ephemeral-storage", "5Gi", "--spot=false", "--ttl", "2h", "--tailscale-authkey", "tskey-from-flag"}, upUsage); err != nil {
+	if _, err := parseFlags(fs, []string{"--branch", "feat/new", "--no-wip", "--no-exit-prompt", "--access", "tty", "--harness", "", "--system-namespace", "", "--runtime-class", "", "--cpu", "1", "--memory", "2Gi", "--ephemeral-storage", "5Gi", "--spot=false", "--ttl", "2h", "--tailscale-authkey", "dummy-tailscale-flag"}, upUsage); err != nil {
 		t.Fatalf("parseFlags: %v", err)
 	}
 
@@ -118,8 +118,8 @@ ttl: 6h
 	if cfg.TTL.Duration != 2*time.Hour {
 		t.Fatalf("TTL override: got %s, want 2h", cfg.TTL.Duration)
 	}
-	if cfg.TailscaleAuthKey != "tskey-from-flag" {
-		t.Fatalf("TailscaleAuthKey override: got %q, want tskey-from-flag", cfg.TailscaleAuthKey)
+	if cfg.TailscaleAuthKey != "dummy-tailscale-flag" {
+		t.Fatalf("TailscaleAuthKey override: got %q, want dummy-tailscale-flag", cfg.TailscaleAuthKey)
 	}
 }
 

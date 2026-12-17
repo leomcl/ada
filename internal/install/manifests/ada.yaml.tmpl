@@ -76,7 +76,7 @@ data:
         "${TS_CERT_DOMAIN}:443": {
           "Handlers": {
             "/": {
-              "Proxy": "unix:/tmp/rex-serve/serve.sock"
+              "Proxy": "http://127.0.0.1:7297"
             }
           }
         }

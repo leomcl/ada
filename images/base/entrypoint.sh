@@ -190,12 +190,6 @@ fi
 
 case "$access" in
 	rex)
-		if [ -d /tmp/rex-serve ]; then
-			touch /tmp/ada-ready
-			exec rex server run \
-				--extra-listen tailnet-serve:///tmp/rex-serve/serve.sock \
-				--tailnet-allow-identified
-		fi
 		if [ -S /tmp/tailscale/tailscaled.sock ]; then
 			touch /tmp/ada-ready
 			exec rex server run \
@@ -216,7 +210,9 @@ case "$access" in
 				--tailscale-allow-tailnet-members
 		fi
 		touch /tmp/ada-ready
-		exec rex server run
+		exec rex server run \
+			--extra-listen "http://127.0.0.1:${ADA_REX_PORT:-7297}" \
+			--allow-anonymous
 		;;
 	tty|headless)
 		touch /tmp/ada-ready

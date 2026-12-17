@@ -27,7 +27,7 @@ const (
 	defaultAccessMode       = "tty"
 	defaultCPU              = "2"
 	defaultMemory           = "4Gi"
-	defaultEphemeralStorage = "10Gi"
+	defaultEphemeralStorage = "9Gi"
 )
 
 type Config struct {
