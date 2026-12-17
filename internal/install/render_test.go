@@ -240,3 +240,38 @@ func TestConfigValidationNamespacesAndMaxSandboxes(t *testing.T) {
 		}
 	})
 }
+
+func TestRenderTailscaleServeConfigMapAndOAuthEnv(t *testing.T) {
+	cfg := DefaultConfig()
+	rendered, err := Render(cfg, RenderOptions{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+
+	cmObj := findObject(t, rendered.Objects, "ConfigMap", DefaultWorkloadsNamespace, TailscaleServeConfigMapName)
+	serveJSON, found, err := unstructured.NestedString(cmObj.Object, "data", "serve.json")
+	if err != nil || !found {
+		t.Fatalf("expected data.serve.json in %s, found=%v err=%v", TailscaleServeConfigMapName, found, err)
+	}
+	if !strings.Contains(serveJSON, "${TS_CERT_DOMAIN}:443") || !strings.Contains(serveJSON, "unix:/tmp/rex-serve/serve.sock") {
+		t.Fatalf("unexpected serve.json content:\n%s", serveJSON)
+	}
+
+	var deploy appsv1.Deployment
+	deployObj := findObject(t, rendered.Objects, "Deployment", DefaultSystemNamespace, sandbox.DefaultGatewayDeployment)
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(deployObj.Object, &deploy); err != nil {
+		t.Fatalf("convert Deployment: %v", err)
+	}
+	envKeys := map[string]string{}
+	for _, ev := range deploy.Spec.Template.Spec.Containers[0].Env {
+		if ev.ValueFrom != nil && ev.ValueFrom.SecretKeyRef != nil {
+			envKeys[ev.Name] = ev.ValueFrom.SecretKeyRef.Key
+		}
+	}
+	if envKeys["TS_OAUTH_CLIENT_ID"] != TailscaleOAuthClientIDSecretKey {
+		t.Fatalf("expected TS_OAUTH_CLIENT_ID secret key %q, got %q", TailscaleOAuthClientIDSecretKey, envKeys["TS_OAUTH_CLIENT_ID"])
+	}
+	if envKeys["TS_OAUTH_CLIENT_SECRET"] != TailscaleOAuthClientSecretSecretKey {
+		t.Fatalf("expected TS_OAUTH_CLIENT_SECRET secret key %q, got %q", TailscaleOAuthClientSecretSecretKey, envKeys["TS_OAUTH_CLIENT_SECRET"])
+	}
+}

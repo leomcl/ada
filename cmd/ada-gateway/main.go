@@ -51,16 +51,6 @@ func main() {
 		log.Fatalf("create dynamic kubernetes client: %v", err)
 	}
 
-	controller, err := gateway.NewSandboxController(gateway.SandboxControllerConfig{
-		Namespace:  settings.WorkloadsNamespace,
-		SigningKey: signingKey,
-		Kube:       kubeClient,
-		Dynamic:    dynamicClient,
-	})
-	if err != nil {
-		log.Fatalf("init sandbox controller: %v", err)
-	}
-
 	secrets := gateway.Secrets{
 		SigningKey:      signingKey,
 		GitHubPAT:       os.Getenv("GITHUB_PAT"),
@@ -68,6 +58,37 @@ func main() {
 		OpenAIAPIKey:    os.Getenv("OPENAI_API_KEY"),
 		AnthropicAPIKey: os.Getenv("ANTHROPIC_API_KEY"),
 		GoogleAPIKey:    os.Getenv("GEMINI_API_KEY"),
+	}
+
+	tsOAuthClientID := strings.TrimSpace(os.Getenv("TS_OAUTH_CLIENT_ID"))
+	tsOAuthClientSecret := strings.TrimSpace(os.Getenv("TS_OAUTH_CLIENT_SECRET"))
+
+	var tailscaleMinter gateway.TailscaleKeyMinter
+	switch {
+	case tsOAuthClientID != "" && tsOAuthClientSecret != "":
+		minter, minterErr := gateway.NewTailscaleOAuthMinter(gateway.TailscaleOAuthConfig{
+			APIBaseURL:   settings.Tailscale.APIBaseURL,
+			ClientID:     tsOAuthClientID,
+			ClientSecret: tsOAuthClientSecret,
+			Tags:         settings.Tailscale.Tags,
+		})
+		if minterErr != nil {
+			log.Fatalf("init tailscale OAuth minter: %v", minterErr)
+		}
+		tailscaleMinter = minter
+	case tsOAuthClientID != "" || tsOAuthClientSecret != "":
+		log.Printf("warning: only one of TS_OAUTH_CLIENT_ID / TS_OAUTH_CLIENT_SECRET is set; tailscale auth key minting disabled")
+	}
+
+	controller, err := gateway.NewSandboxController(gateway.SandboxControllerConfig{
+		Namespace:       settings.WorkloadsNamespace,
+		SigningKey:      signingKey,
+		Kube:            kubeClient,
+		Dynamic:         dynamicClient,
+		TailscaleMinter: tailscaleMinter,
+	})
+	if err != nil {
+		log.Fatalf("init sandbox controller: %v", err)
 	}
 
 	handler, err := gateway.NewHandler(gateway.Config{
@@ -122,11 +143,12 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("ada-gateway listening on %s (workloadsNamespace=%s, scaleToZero=%t, cliproxy=%t, directProviders=%v)",
+		log.Printf("ada-gateway listening on %s (workloadsNamespace=%s, scaleToZero=%t, cliproxy=%t, tailscaleOAuth=%t, directProviders=%v)",
 			settings.ListenAddr,
 			settings.WorkloadsNamespace,
 			settings.ScaleToZero.Enabled,
 			settings.CLIProxy.Enabled,
+			tailscaleMinter != nil,
 			configuredDirectProviders(secrets),
 		)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

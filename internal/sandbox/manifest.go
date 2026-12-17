@@ -10,24 +10,37 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 )
 
 const (
-	ManagedByLabel         = "app.kubernetes.io/managed-by"
-	ManagedByValue         = "ada"
-	ManagedBySelector      = ManagedByLabel + "=" + ManagedByValue
-	SandboxNameLabel       = "ada.io/sandbox"
-	TokenSecretKey         = "token"
-	TailscaleSecretKey     = "ts-authkey"
-	RepoAnnotation         = "ada.io/repo"
-	accessAnnotation       = "ada.io/access"
-	harnessAnnotation      = "ada.io/harness"
-	spotAnnotation         = "ada.io/spot"
-	podNameAnnotation      = "agents.x-k8s.io/pod-name"
-	gkeSpotNodeSelectorKey = "cloud.google.com/gke-spot"
-	defaultGitAuthorName   = "Ada"
-	defaultGitAuthorEmail  = "ada@localhost"
+	ManagedByLabel              = "app.kubernetes.io/managed-by"
+	ManagedByValue              = "ada"
+	ManagedBySelector           = ManagedByLabel + "=" + ManagedByValue
+	SandboxNameLabel            = "ada.io/sandbox"
+	TokenSecretKey              = "token"
+	TailscaleSecretKey          = "ts-authkey"
+	TailscaleContainerName      = "tailscale"
+	TailscaleServeConfigMapName = "ada-tailscale-serve"
+	RepoAnnotation              = "ada.io/repo"
+	TailscaleMintAnnotation     = "ada.io/tailscale-mint"
+	accessAnnotation            = "ada.io/access"
+	harnessAnnotation           = "ada.io/harness"
+	spotAnnotation              = "ada.io/spot"
+	podNameAnnotation           = "agents.x-k8s.io/pod-name"
+	gkeSpotNodeSelectorKey      = "cloud.google.com/gke-spot"
+	defaultGitAuthorName        = "Ada"
+	defaultGitAuthorEmail       = "ada@localhost"
+	rexServeVolumeName          = "rex-serve"
+	rexServeMountPath           = "/tmp/rex-serve"
+	tailscaleStateVolumeName    = "tailscale-state"
+	tailscaleStateMountPath     = "/tmp/tailscale-state"
+	tailscaleRunVolumeName      = "tailscale-run"
+	tailscaleRunMountPath       = "/tmp/tailscale-run"
+	tailscaleServeVolumeName    = "tailscale-serve-config"
+	tailscaleServeMountPath     = "/etc/tailscale"
+	tailscaleHealthPort         = 9002
 )
 
 func TokenSecretName(sandboxName string) string {
@@ -51,6 +64,14 @@ func Repo(sb *Sandbox) string {
 
 func Harness(sb *Sandbox) string {
 	return sb.Annotations[harnessAnnotation]
+}
+
+func Access(sb *Sandbox) string {
+	return sb.Annotations[accessAnnotation]
+}
+
+func NeedsTailscaleMint(sb *Sandbox) bool {
+	return sb.Annotations[TailscaleMintAnnotation] == "true"
 }
 
 func Spot(sb *Sandbox) bool {
@@ -108,6 +129,65 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 	if cfg.Spot {
 		annotations[spotAnnotation] = "true"
 	}
+	if cfg.Access == "rex" && cfg.TailscaleAuthKey == "" {
+		annotations[TailscaleMintAnnotation] = "true"
+	}
+
+	sandboxContainer := corev1.Container{
+		Name:       "sandbox",
+		Image:      cfg.Image,
+		WorkingDir: "/workspace",
+		Env:        buildEnv(cfg, sandboxName),
+		Resources:  buildResources(cfg),
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: ptr.To(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+		},
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				Exec: &corev1.ExecAction{
+					Command: []string{"test", "-f", "/tmp/ada-ready"},
+				},
+			},
+			PeriodSeconds: 1,
+		},
+	}
+
+	containers := []corev1.Container{sandboxContainer}
+	var initContainers []corev1.Container
+	var volumes []corev1.Volume
+
+	if cfg.Access == "rex" {
+		containers[0].VolumeMounts = append(containers[0].VolumeMounts, corev1.VolumeMount{
+			Name:      rexServeVolumeName,
+			MountPath: rexServeMountPath,
+		})
+		initContainers = append(initContainers, buildTailscaleSidecar(cfg, sandboxName))
+		volumes = append(volumes,
+			corev1.Volume{
+				Name:         rexServeVolumeName,
+				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			},
+			corev1.Volume{
+				Name:         tailscaleStateVolumeName,
+				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			},
+			corev1.Volume{
+				Name:         tailscaleRunVolumeName,
+				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			},
+			corev1.Volume{
+				Name: tailscaleServeVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: TailscaleServeConfigMapName},
+					},
+				},
+			},
+		)
+	}
 
 	podSpec := corev1.PodSpec{
 		AutomountServiceAccountToken: ptr.To(false),
@@ -121,30 +201,9 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 				Type: corev1.SeccompProfileTypeRuntimeDefault,
 			},
 		},
-		Containers: []corev1.Container{
-			{
-				Name:       "sandbox",
-				Image:      cfg.Image,
-				WorkingDir: "/workspace",
-				Env:        buildEnv(cfg, sandboxName),
-				Resources:  buildResources(cfg),
-				SecurityContext: &corev1.SecurityContext{
-					AllowPrivilegeEscalation: ptr.To(false),
-					Capabilities: &corev1.Capabilities{
-						Drop: []corev1.Capability{"ALL"},
-					},
-				},
-				// entrypoint.sh touches /tmp/ada-ready once harness setup and git clone finish.
-				ReadinessProbe: &corev1.Probe{
-					ProbeHandler: corev1.ProbeHandler{
-						Exec: &corev1.ExecAction{
-							Command: []string{"test", "-f", "/tmp/ada-ready"},
-						},
-					},
-					PeriodSeconds: 1,
-				},
-			},
-		},
+		InitContainers: initContainers,
+		Containers:     containers,
+		Volumes:        volumes,
 	}
 	if cfg.RuntimeClass != "" {
 		podSpec.RuntimeClassName = ptr.To(cfg.RuntimeClass)
@@ -207,9 +266,6 @@ func buildEnv(cfg Config, sandboxName string) []corev1.EnvVar {
 		secretEnv("ANTHROPIC_AUTH_TOKEN", tokenSecret, TokenSecretKey),
 		secretEnv("GEMINI_API_KEY", tokenSecret, TokenSecretKey),
 	}
-	if cfg.TailscaleAuthKey != "" {
-		env = append(env, secretEnv("TS_AUTHKEY", TailscaleSecretName(sandboxName), TailscaleSecretKey))
-	}
 
 	env = append(env,
 		corev1.EnvVar{Name: "ADA_REPO", Value: cfg.Repo},
@@ -252,6 +308,71 @@ func buildEnv(cfg Config, sandboxName string) []corev1.EnvVar {
 		corev1.EnvVar{Name: "GIT_COMMITTER_EMAIL", Value: authorEmail},
 	)
 	return env
+}
+
+func buildTailscaleSidecar(cfg Config, sandboxName string) corev1.Container {
+	image := strings.TrimSpace(cfg.TailscaleImage)
+	if image == "" {
+		image = defaultTailscaleImage
+	}
+
+	sidecarResources := corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse("100m"),
+		corev1.ResourceMemory: resource.MustParse("256Mi"),
+	}
+
+	return corev1.Container{
+		Name:          TailscaleContainerName,
+		Image:         image,
+		RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways),
+		Env: []corev1.EnvVar{
+			{
+				Name: "TS_AUTHKEY",
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: TailscaleSecretName(sandboxName)},
+						Key:                  TailscaleSecretKey,
+					},
+				},
+			},
+			{Name: "TMPDIR", Value: tailscaleRunMountPath},
+			{Name: "TS_USERSPACE", Value: "true"},
+			{Name: "TS_KUBE_SECRET", Value: ""},
+			{Name: "TS_HOSTNAME", Value: sandboxName},
+			{Name: "TS_AUTH_ONCE", Value: "true"},
+			{Name: "TS_STATE_DIR", Value: tailscaleStateMountPath},
+			{Name: "TS_SOCKET", Value: tailscaleRunMountPath + "/tailscaled.sock"},
+			{Name: "TS_SERVE_CONFIG", Value: tailscaleServeMountPath + "/serve.json"},
+			{Name: "TS_ENABLE_HEALTH_CHECK", Value: "true"},
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: rexServeVolumeName, MountPath: rexServeMountPath},
+			{Name: tailscaleServeVolumeName, MountPath: tailscaleServeMountPath, ReadOnly: true},
+			{Name: tailscaleStateVolumeName, MountPath: tailscaleStateMountPath},
+			{Name: tailscaleRunVolumeName, MountPath: tailscaleRunMountPath},
+		},
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{
+					Path: "/healthz",
+					Port: intstr.FromInt(tailscaleHealthPort),
+				},
+			},
+			InitialDelaySeconds: 2,
+			PeriodSeconds:       2,
+		},
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: ptr.To(false),
+			ReadOnlyRootFilesystem:   ptr.To(true),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+		},
+		Resources: corev1.ResourceRequirements{
+			Requests: sidecarResources,
+			Limits:   sidecarResources.DeepCopy(),
+		},
+	}
 }
 
 func buildResources(cfg Config) corev1.ResourceRequirements {

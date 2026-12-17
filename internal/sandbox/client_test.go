@@ -186,7 +186,13 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 		t.Fatal("expected Spot(sb) to be true")
 	}
 	if len(podSpec.Containers) != 1 {
-		t.Fatalf("expected 1 container, got %d", len(podSpec.Containers))
+		t.Fatalf("expected 1 regular container (sandbox), got %d", len(podSpec.Containers))
+	}
+	if len(podSpec.InitContainers) != 1 {
+		t.Fatalf("expected 1 native sidecar initContainer (tailscale), got %d", len(podSpec.InitContainers))
+	}
+	if NeedsTailscaleMint(sb) {
+		t.Fatal("expected TailscaleMintAnnotation to be unset when explicit TailscaleAuthKey is provided")
 	}
 
 	container := podSpec.Containers[0]
@@ -229,6 +235,9 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 	if _, exists := envMap["ANTHROPIC_API_KEY"]; exists {
 		t.Fatal("ANTHROPIC_API_KEY should not be set when ANTHROPIC_AUTH_TOKEN is used")
 	}
+	if _, exists := envMap["TS_AUTHKEY"]; exists {
+		t.Fatal("TS_AUTHKEY must not be exposed to the sandbox container")
+	}
 
 	for _, secretEnvName := range []string{"ADA_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY"} {
 		ev, ok := envMap[secretEnvName]
@@ -244,10 +253,54 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 		}
 	}
 
-	tsEnv := envMap["TS_AUTHKEY"]
+	sidecar := podSpec.InitContainers[0]
+	if sidecar.Name != TailscaleContainerName || sidecar.Image != defaultTailscaleImage {
+		t.Fatalf("unexpected tailscale sidecar: name=%q image=%q", sidecar.Name, sidecar.Image)
+	}
+	if sidecar.RestartPolicy == nil || *sidecar.RestartPolicy != corev1.ContainerRestartPolicyAlways {
+		t.Fatalf("expected native sidecar RestartPolicy=Always, got %v", sidecar.RestartPolicy)
+	}
+	if gotMem := sidecar.Resources.Limits[corev1.ResourceMemory]; !gotMem.Equal(resource.MustParse("256Mi")) {
+		t.Fatalf("sidecar memory limit: got %s, want 256Mi", gotMem.String())
+	}
+	if sidecar.SecurityContext == nil ||
+		sidecar.SecurityContext.ReadOnlyRootFilesystem == nil || !*sidecar.SecurityContext.ReadOnlyRootFilesystem ||
+		sidecar.SecurityContext.AllowPrivilegeEscalation == nil || *sidecar.SecurityContext.AllowPrivilegeEscalation ||
+		sidecar.SecurityContext.Capabilities == nil ||
+		!reflect.DeepEqual(sidecar.SecurityContext.Capabilities.Drop, []corev1.Capability{"ALL"}) {
+		t.Fatalf("unexpected tailscale sidecar SecurityContext: %+v", sidecar.SecurityContext)
+	}
+	if sidecar.ReadinessProbe == nil || sidecar.ReadinessProbe.HTTPGet == nil || sidecar.ReadinessProbe.HTTPGet.Path != "/healthz" {
+		t.Fatalf("unexpected tailscale sidecar ReadinessProbe: %+v", sidecar.ReadinessProbe)
+	}
+
+	sidecarEnv := make(map[string]corev1.EnvVar)
+	for _, ev := range sidecar.Env {
+		sidecarEnv[ev.Name] = ev
+	}
+	tsEnv := sidecarEnv["TS_AUTHKEY"]
 	if tsEnv.ValueFrom == nil || tsEnv.ValueFrom.SecretKeyRef == nil ||
 		tsEnv.ValueFrom.SecretKeyRef.Name != tailscaleSecretName || tsEnv.ValueFrom.SecretKeyRef.Key != TailscaleSecretKey {
-		t.Fatalf("unexpected TS_AUTHKEY env: %+v", tsEnv)
+		t.Fatalf("unexpected sidecar TS_AUTHKEY env: %+v", tsEnv)
+	}
+	for k, wantVal := range map[string]string{
+		"TMPDIR":                 tailscaleRunMountPath,
+		"TS_USERSPACE":           "true",
+		"TS_KUBE_SECRET":         "",
+		"TS_HOSTNAME":            sb.Name,
+		"TS_AUTH_ONCE":           "true",
+		"TS_STATE_DIR":           tailscaleStateMountPath,
+		"TS_SOCKET":              tailscaleRunMountPath + "/tailscaled.sock",
+		"TS_SERVE_CONFIG":        tailscaleServeMountPath + "/serve.json",
+		"TS_ENABLE_HEALTH_CHECK": "true",
+	} {
+		ev, ok := sidecarEnv[k]
+		if !ok || ev.Value != wantVal {
+			t.Fatalf("sidecar env %s: got %q (present=%v), want %q", k, ev.Value, ok, wantVal)
+		}
+	}
+	if len(container.VolumeMounts) != 1 || container.VolumeMounts[0].MountPath != rexServeMountPath {
+		t.Fatalf("expected sandbox container to mount only %s, got %+v", rexServeMountPath, container.VolumeMounts)
 	}
 
 	wantPlain := map[string]string{
@@ -375,6 +428,7 @@ func TestCreateCleansUpSandboxOnTailscaleSecretError(t *testing.T) {
 	cfg := Defaults()
 	cfg.Repo = "leomcl/ada"
 	cfg.SandboxName = "ada-secret-fail"
+	cfg.Access = "rex"
 	cfg.TailscaleAuthKey = "tskey-1"
 
 	if _, err := client.Create(ctx, cfg); err == nil {
@@ -559,5 +613,78 @@ func TestEnsureGatewayRunning(t *testing.T) {
 	}
 	if !secondWake.After(firstWake) {
 		t.Fatalf("expected second wake %s to be after first wake %s", secondWake, firstWake)
+	}
+}
+
+func TestCreateRexWithoutAuthKeyRequestsGatewayMint(t *testing.T) {
+	ctx := context.Background()
+	client, kubeClient, _ := newTestClient(t)
+
+	cfg := Defaults()
+	cfg.Repo = "leomcl/ada"
+	cfg.Access = "rex"
+	cfg.SandboxName = "ada-rex-mint"
+	cfg.TailscaleAuthKey = "   "
+
+	sb, err := client.Create(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if !NeedsTailscaleMint(sb) {
+		t.Fatal("expected TailscaleMintAnnotation to be true when access=rex with blank TailscaleAuthKey")
+	}
+	if len(sb.Spec.PodTemplate.Spec.InitContainers) != 1 {
+		t.Fatalf("expected tailscale native sidecar initContainer, got %d", len(sb.Spec.PodTemplate.Spec.InitContainers))
+	}
+	if _, err := kubeClient.CoreV1().Secrets(DefaultWorkloadsNamespace).Get(ctx, TailscaleSecretName(sb.Name), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected CLI not to create tailscale secret when gateway mints it, got err=%v", err)
+	}
+}
+
+func TestCreateNonRexDoesNotCreateUnusedTailscaleSecret(t *testing.T) {
+	ctx := context.Background()
+	client, kubeClient, _ := newTestClient(t)
+
+	cfg := Defaults()
+	cfg.Repo = "leomcl/ada"
+	cfg.Access = "tty"
+	cfg.SandboxName = "ada-tty-with-ts-env"
+	cfg.TailscaleAuthKey = "tskey-should-not-create"
+
+	sb, err := client.Create(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if len(sb.Spec.PodTemplate.Spec.InitContainers) != 0 {
+		t.Fatalf("expected no tailscale sidecar for tty access, got %d", len(sb.Spec.PodTemplate.Spec.InitContainers))
+	}
+	if _, err := kubeClient.CoreV1().Secrets(DefaultWorkloadsNamespace).Get(ctx, TailscaleSecretName(sb.Name), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected no tailscale secret for non-rex sandbox, got err=%v", err)
+	}
+}
+
+func TestHasTailscaleOAuth(t *testing.T) {
+	ctx := context.Background()
+
+	clientEmpty, _, _ := newTestClient(t)
+	has, err := clientEmpty.HasTailscaleOAuth(ctx, DefaultSystemNamespace)
+	if err != nil || has {
+		t.Fatalf("expected false, nil when secret missing; got has=%v err=%v", has, err)
+	}
+
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      GatewaySecretsName,
+			Namespace: DefaultSystemNamespace,
+		},
+		Data: map[string][]byte{
+			TailscaleOAuthClientIDKey:     []byte("cid"),
+			TailscaleOAuthClientSecretKey: []byte("csec"),
+		},
+	}
+	clientSet, _, _ := newTestClient(t, sec)
+	has, err = clientSet.HasTailscaleOAuth(ctx, DefaultSystemNamespace)
+	if err != nil || !has {
+		t.Fatalf("expected true, nil when both keys present; got has=%v err=%v", has, err)
 	}
 }

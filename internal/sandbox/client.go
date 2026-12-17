@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -114,6 +116,23 @@ func (c *Client) EnsureGatewayRunning(ctx context.Context, systemNamespace strin
 	return nil
 }
 
+func (c *Client) HasTailscaleOAuth(ctx context.Context, systemNamespace string) (bool, error) {
+	namespace := strings.TrimSpace(systemNamespace)
+	if namespace == "" {
+		return false, nil
+	}
+	sec, err := c.kube.CoreV1().Secrets(namespace).Get(ctx, GatewaySecretsName, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	hasID := len(bytes.TrimSpace(sec.Data[TailscaleOAuthClientIDKey])) > 0
+	hasSecret := len(bytes.TrimSpace(sec.Data[TailscaleOAuthClientSecretKey])) > 0
+	return hasID && hasSecret, nil
+}
+
 func (c *Client) Create(ctx context.Context, cfg Config) (*Sandbox, error) {
 	cfg.normalize()
 	if err := cfg.validate(); err != nil {
@@ -146,7 +165,7 @@ func (c *Client) Create(ctx context.Context, cfg Config) (*Sandbox, error) {
 		return nil, err
 	}
 
-	if cfg.TailscaleAuthKey != "" {
+	if cfg.Access == "rex" && cfg.TailscaleAuthKey != "" {
 		secretName := TailscaleSecretName(sandboxName)
 		secretObj := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
@@ -241,7 +260,7 @@ func (c *Client) List(ctx context.Context, namespace string) ([]Summary, error) 
 			Name:      sb.Name,
 			Namespace: sb.Namespace,
 			Repo:      Repo(sb),
-			Access:    sb.Annotations[accessAnnotation],
+			Access:    Access(sb),
 			Harness:   Harness(sb),
 			Spot:      Spot(sb),
 			Ready:     readyStatus,

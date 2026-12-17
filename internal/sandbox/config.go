@@ -11,13 +11,17 @@ import (
 )
 
 const (
-	DefaultWorkloadsNamespace = "agent-sandbox-workloads"
-	DefaultSystemNamespace    = "ada-system"
-	DefaultGatewayDeployment  = "ada-gateway"
-	GatewayLastWakeAnnotation = "ada.io/last-wake"
-	DefaultTokenTTL           = 12 * time.Hour
+	DefaultWorkloadsNamespace     = "agent-sandbox-workloads"
+	DefaultSystemNamespace        = "ada-system"
+	DefaultGatewayDeployment      = "ada-gateway"
+	GatewaySecretsName            = "ada-gateway-secrets"
+	TailscaleOAuthClientIDKey     = "tailscale-oauth-client-id"
+	TailscaleOAuthClientSecretKey = "tailscale-oauth-client-secret"
+	GatewayLastWakeAnnotation     = "ada.io/last-wake"
+	DefaultTokenTTL               = 12 * time.Hour
 
 	defaultBaseImage        = "ghcr.io/leomcl/ada-base:latest"
+	defaultTailscaleImage   = "ghcr.io/tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45"
 	defaultGatewayURL       = "http://ada-gateway.ada-system.svc:8080"
 	defaultRuntimeClassName = "gvisor"
 	defaultAccessMode       = "tty"
@@ -36,6 +40,7 @@ type Config struct {
 	Access           string          `json:"access"`
 	Harness          string          `json:"harness"`
 	Image            string          `json:"image"`
+	TailscaleImage   string          `json:"tailscaleImage,omitempty"`
 	Namespace        string          `json:"namespace"`
 	SystemNamespace  string          `json:"systemNamespace"`
 	GatewayURL       string          `json:"gatewayURL"`
@@ -52,6 +57,7 @@ func Defaults() Config {
 	return Config{
 		Access:           defaultAccessMode,
 		Image:            defaultBaseImage,
+		TailscaleImage:   defaultTailscaleImage,
 		Namespace:        DefaultWorkloadsNamespace,
 		SystemNamespace:  DefaultSystemNamespace,
 		GatewayURL:       defaultGatewayURL,
@@ -69,6 +75,8 @@ func (c *Config) normalize() {
 	c.WIPRef = strings.TrimSpace(c.WIPRef)
 	c.GitAuthorName = strings.TrimSpace(c.GitAuthorName)
 	c.GitAuthorEmail = strings.TrimSpace(c.GitAuthorEmail)
+	c.TailscaleAuthKey = strings.TrimSpace(c.TailscaleAuthKey)
+	c.TailscaleImage = strings.TrimSpace(c.TailscaleImage)
 	c.GatewayURL = strings.TrimRight(c.GatewayURL, "/")
 	c.CPU = strings.TrimSpace(c.CPU)
 	c.Memory = strings.TrimSpace(c.Memory)

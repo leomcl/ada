@@ -58,6 +58,62 @@ func connectTTY(ctx context.Context, namespace, podName, harness string, command
 	return nil
 }
 
+const (
+	rexConnectTimeout     = 45 * time.Second
+	rexHostCommandTimeout = 5 * time.Second
+)
+
+func addRexHost(ctx context.Context, rexBin, sandboxName string, stderr io.Writer) {
+	cmdCtx, cancel := context.WithTimeout(ctx, rexHostCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, rexBin, "--autostart=false", "hosts", "add", sandboxName, sandboxName, "--icon", "cloud")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return
+	}
+	msg := strings.TrimSpace(string(out))
+	if strings.Contains(strings.ToLower(msg), "already") {
+		return
+	}
+	if stderr != nil {
+		if msg != "" {
+			fmt.Fprintf(stderr, "warning: rex hosts add %s failed: %s\n", sandboxName, msg)
+		} else {
+			fmt.Fprintf(stderr, "warning: rex hosts add %s failed: %v\n", sandboxName, err)
+		}
+	}
+}
+
+func removeRexHost(ctx context.Context, sandboxName string, stderr io.Writer) {
+	rexBin, err := exec.LookPath("rex")
+	if err != nil {
+		return
+	}
+	removeRexHostWithBin(ctx, rexBin, sandboxName, stderr)
+}
+
+func removeRexHostWithBin(ctx context.Context, rexBin, sandboxName string, stderr io.Writer) {
+	cmdCtx, cancel := context.WithTimeout(ctx, rexHostCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, rexBin, "--autostart=false", "hosts", "remove", sandboxName)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return
+	}
+	msg := strings.TrimSpace(string(out))
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "not found") || strings.Contains(lower, "no such host") || strings.Contains(lower, "unknown host") {
+		return
+	}
+	if stderr != nil {
+		if msg != "" {
+			fmt.Fprintf(stderr, "warning: rex hosts remove %s failed: %s\n", sandboxName, msg)
+		} else {
+			fmt.Fprintf(stderr, "warning: rex hosts remove %s failed: %v\n", sandboxName, err)
+		}
+	}
+}
+
 func connectRex(ctx context.Context, namespace, podName, sandboxName, harness string) error {
 	rexBin, err := exec.LookPath("rex")
 	if err != nil {
@@ -65,11 +121,13 @@ func connectRex(ctx context.Context, namespace, podName, sandboxName, harness st
 		return connectTTY(ctx, namespace, podName, harness)
 	}
 
+	addRexHost(ctx, rexBin, sandboxName, os.Stderr)
+
 	var (
 		listOut []byte
 		lastErr error
 	)
-	pollErr := wait.PollUntilContextTimeout(ctx, time.Second, 15*time.Second, true, func(ctx context.Context) (bool, error) {
+	pollErr := wait.PollUntilContextTimeout(ctx, time.Second, rexConnectTimeout, true, func(ctx context.Context) (bool, error) {
 		listCmd := exec.CommandContext(ctx, rexBin, "--autostart=false", "--timeout=3s", "-S", sandboxName, "ls", "--json")
 		out, err := listCmd.Output()
 		if err != nil {

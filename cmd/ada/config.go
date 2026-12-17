@@ -29,19 +29,23 @@ type adaFileSchema struct {
 }
 
 var forbiddenSecretKeys = map[string]bool{
-	"secrets":          true,
-	"signingkey":       true,
-	"githubpat":        true,
-	"tailscaleauthkey": true,
-	"openaiapikey":     true,
-	"anthropicapikey":  true,
-	"geminiapikey":     true,
-	"googleapikey":     true,
-	"cliproxyapikey":   true,
-	"apikey":           true,
-	"apikeys":          true,
-	"secretkey":        true,
-	"password":         true,
+	"secrets":                    true,
+	"signingkey":                 true,
+	"githubpat":                  true,
+	"tailscaleauthkey":           true,
+	"tailscaleoauthclientid":     true,
+	"tailscaleoauthclientsecret": true,
+	"tsoauthclientid":            true,
+	"tsoauthclientsecret":        true,
+	"openaiapikey":               true,
+	"anthropicapikey":            true,
+	"geminiapikey":               true,
+	"googleapikey":               true,
+	"cliproxyapikey":             true,
+	"apikey":                     true,
+	"apikeys":                    true,
+	"secretkey":                  true,
+	"password":                   true,
 }
 
 func loadConfig() (sandbox.Config, error) {

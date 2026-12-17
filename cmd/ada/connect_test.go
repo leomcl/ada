@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,5 +67,35 @@ func TestHandleInteractiveExitAlreadyTearingDown(t *testing.T) {
 	}
 	if strings.Contains(got, "Tear down cloud sandbox now?") {
 		t.Fatalf("teardown prompt must not be shown when DeletionTimestamp is set: %q", got)
+	}
+}
+
+func TestAddAndRemoveRexHost(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "rex.log")
+	fakeRex := filepath.Join(tmpDir, "rex")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\n", logFile)
+	if err := os.WriteFile(fakeRex, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake rex: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	addRexHost(context.Background(), fakeRex, "ada-1234", &stderr)
+	removeRexHostWithBin(context.Background(), fakeRex, "ada-1234", &stderr)
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr: %q", stderr.String())
+	}
+
+	raw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("read rex log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	wantLines := []string{
+		"--autostart=false hosts add ada-1234 ada-1234 --icon cloud",
+		"--autostart=false hosts remove ada-1234",
+	}
+	if len(lines) != len(wantLines) || lines[0] != wantLines[0] || lines[1] != wantLines[1] {
+		t.Fatalf("rex invocations:\ngot:  %q\nwant: %q", lines, wantLines)
 	}
 }

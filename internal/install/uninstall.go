@@ -46,6 +46,7 @@ func (a *Applier) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 		{gvk: schema.GroupVersionKind{Version: "v1", Kind: "ServiceAccount"}, namespace: systemNs, name: GatewayServiceAccountName},
 		{gvk: schema.GroupVersionKind{Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicy"}, namespace: workloadsNs, name: SandboxIsolationPolicyName},
 		{gvk: schema.GroupVersionKind{Version: "v1", Kind: "ResourceQuota"}, namespace: workloadsNs, name: SandboxQuotaName},
+		{gvk: schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, namespace: workloadsNs, name: TailscaleServeConfigMapName},
 	}
 
 	if !opts.KeepSecrets {

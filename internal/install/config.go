@@ -20,25 +20,28 @@ const (
 	DefaultNodeLocalDNSIP     = "169.254.20.10/32"
 	DefaultGatewayListenAddr  = ":8080"
 
-	AgentSandboxSystemNamespace  = "agent-sandbox-system"
-	AgentSandboxControllerName   = "agent-sandbox-controller"
-	AgentSandboxCRDName          = "sandboxes.agents.x-k8s.io"
-	SandboxIsolationPolicyName   = "ada-sandbox-isolation"
-	SandboxQuotaName             = "ada-sandbox-quota"
-	GatewayConfigMapName         = "ada-gateway-config"
-	GatewayServiceAccountName    = "ada-gateway"
-	GatewayServiceName           = "ada-gateway"
-	GatewayWorkloadsRBACName     = "ada-gateway-workloads"
-	GatewayScalerRBACName        = "ada-gateway-scaler"
-	SigningKeySecretName         = "ada-signing-key"
-	SigningKeySecretKey          = "signing-key"
-	GatewaySecretsName           = "ada-gateway-secrets"
-	GitHubPATSecretKey           = "github-pat"
-	CLIProxyAPIKeySecretKey      = "cliproxy-api-key"
-	CLIProxyConfigSecretKey      = "cliproxy-config.yaml"
-	CLIProxyPVCName              = "cliproxy-state"
-	CLIProxyContainerName        = "cliproxy"
-	CLIProxyImage                = "eceasy/cli-proxy-api:v7.3.6@sha256:94a1616cb6731cb19f5873e096a1e8611d78d4644486809546905bc0e1fc23cd"
+	AgentSandboxSystemNamespace         = "agent-sandbox-system"
+	AgentSandboxControllerName          = "agent-sandbox-controller"
+	AgentSandboxCRDName                 = "sandboxes.agents.x-k8s.io"
+	SandboxIsolationPolicyName          = "ada-sandbox-isolation"
+	SandboxQuotaName                    = "ada-sandbox-quota"
+	TailscaleServeConfigMapName         = sandbox.TailscaleServeConfigMapName
+	GatewayConfigMapName                = "ada-gateway-config"
+	GatewayServiceAccountName           = "ada-gateway"
+	GatewayServiceName                  = "ada-gateway"
+	GatewayWorkloadsRBACName            = "ada-gateway-workloads"
+	GatewayScalerRBACName               = "ada-gateway-scaler"
+	SigningKeySecretName                = "ada-signing-key"
+	SigningKeySecretKey                 = "signing-key"
+	GatewaySecretsName                  = sandbox.GatewaySecretsName
+	GitHubPATSecretKey                  = "github-pat"
+	CLIProxyAPIKeySecretKey             = "cliproxy-api-key"
+	CLIProxyConfigSecretKey             = "cliproxy-config.yaml"
+	TailscaleOAuthClientIDSecretKey     = sandbox.TailscaleOAuthClientIDKey
+	TailscaleOAuthClientSecretSecretKey = sandbox.TailscaleOAuthClientSecretKey
+	CLIProxyPVCName                     = "cliproxy-state"
+	CLIProxyContainerName               = "cliproxy"
+	CLIProxyImage                       = "eceasy/cli-proxy-api:v7.3.6@sha256:94a1616cb6731cb19f5873e096a1e8611d78d4644486809546905bc0e1fc23cd"
 
 	FieldManager        = "ada-install"
 	VersionAnnotation   = "ada.io/version"
@@ -75,6 +78,10 @@ func DefaultGatewaySettings() gateway.Settings {
 			OpenAI:    gateway.ProviderEndpoint{UpstreamURL: gateway.DefaultOpenAIUpstreamURL},
 			Anthropic: gateway.ProviderEndpoint{UpstreamURL: gateway.DefaultAnthropicUpstreamURL},
 			Google:    gateway.ProviderEndpoint{UpstreamURL: gateway.DefaultGoogleUpstreamURL},
+		},
+		Tailscale: gateway.TailscaleSettings{
+			APIBaseURL: gateway.DefaultTailscaleAPIBaseURL,
+			Tags:       []string{gateway.DefaultTailscaleTag},
 		},
 		ScaleToZero: gateway.ScaleToZeroSettings{
 			Enabled:             true,
@@ -115,6 +122,10 @@ func (c Config) Normalized() Config {
 	g.Providers.OpenAI.UpstreamURL = stringOrDefault(g.Providers.OpenAI.UpstreamURL, gateway.DefaultOpenAIUpstreamURL)
 	g.Providers.Anthropic.UpstreamURL = stringOrDefault(g.Providers.Anthropic.UpstreamURL, gateway.DefaultAnthropicUpstreamURL)
 	g.Providers.Google.UpstreamURL = stringOrDefault(g.Providers.Google.UpstreamURL, gateway.DefaultGoogleUpstreamURL)
+	g.Tailscale.APIBaseURL = stringOrDefault(g.Tailscale.APIBaseURL, gateway.DefaultTailscaleAPIBaseURL)
+	if len(g.Tailscale.Tags) == 0 {
+		g.Tailscale.Tags = []string{gateway.DefaultTailscaleTag}
+	}
 	if g.ScaleToZero.IdleTimeout.Duration == 0 {
 		g.ScaleToZero.IdleTimeout.Duration = gateway.DefaultIdleTimeout
 	}
@@ -151,6 +162,12 @@ func (c Config) Validate() error {
 	}
 	if c.Gateway.ScaleToZero.WakeCooldown.Duration < 0 {
 		return fmt.Errorf("gateway.scaleToZero.wakeCooldown must be non-negative")
+	}
+	for _, tag := range c.Gateway.Tailscale.Tags {
+		trimmed := strings.TrimSpace(tag)
+		if !strings.HasPrefix(trimmed, "tag:") || len(trimmed) == len("tag:") {
+			return fmt.Errorf("gateway.tailscale.tags entry %q must start with \"tag:\"", tag)
+		}
 	}
 	return nil
 }
