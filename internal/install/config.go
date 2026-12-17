@@ -20,9 +20,9 @@ const (
 	DefaultNodeLocalDNSIP     = "169.254.20.10/32"
 	DefaultGatewayListenAddr  = ":8080"
 
-	AgentSandboxSystemNamespace  = "agent-sandbox-system"
-	AgentSandboxControllerName   = "agent-sandbox-controller"
-	AgentSandboxCRDName          = "sandboxes.agents.x-k8s.io"
+	AgentSandboxSystemNamespace         = "agent-sandbox-system"
+	AgentSandboxControllerName          = "agent-sandbox-controller"
+	AgentSandboxCRDName                 = "sandboxes.agents.x-k8s.io"
 	SandboxIsolationPolicyName          = "ada-sandbox-isolation"
 	SandboxQuotaName                    = "ada-sandbox-quota"
 	TailscaleServeConfigMapName         = sandbox.TailscaleServeConfigMapName
@@ -39,9 +39,9 @@ const (
 	CLIProxyConfigSecretKey             = "cliproxy-config.yaml"
 	TailscaleOAuthClientIDSecretKey     = sandbox.TailscaleOAuthClientIDKey
 	TailscaleOAuthClientSecretSecretKey = sandbox.TailscaleOAuthClientSecretKey
-	CLIProxyPVCName              = "cliproxy-state"
-	CLIProxyContainerName        = "cliproxy"
-	CLIProxyImage                = "eceasy/cli-proxy-api:v7.3.6@sha256:94a1616cb6731cb19f5873e096a1e8611d78d4644486809546905bc0e1fc23cd"
+	CLIProxyPVCName                     = "cliproxy-state"
+	CLIProxyContainerName               = "cliproxy"
+	CLIProxyImage                       = "eceasy/cli-proxy-api:v7.3.6@sha256:94a1616cb6731cb19f5873e096a1e8611d78d4644486809546905bc0e1fc23cd"
 
 	FieldManager        = "ada-install"
 	VersionAnnotation   = "ada.io/version"
@@ -162,6 +162,12 @@ func (c Config) Validate() error {
 	}
 	if c.Gateway.ScaleToZero.WakeCooldown.Duration < 0 {
 		return fmt.Errorf("gateway.scaleToZero.wakeCooldown must be non-negative")
+	}
+	for _, tag := range c.Gateway.Tailscale.Tags {
+		trimmed := strings.TrimSpace(tag)
+		if !strings.HasPrefix(trimmed, "tag:") || len(trimmed) == len("tag:") {
+			return fmt.Errorf("gateway.tailscale.tags entry %q must start with \"tag:\"", tag)
+		}
 	}
 	return nil
 }

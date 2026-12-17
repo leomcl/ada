@@ -13,6 +13,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"github.com/leomcl/ada/internal/sandbox"
 	"github.com/leomcl/ada/internal/token"
 )
@@ -187,6 +189,21 @@ func runUp(ctx context.Context, args []string) error {
 		return err
 	}
 
+	client, err := sandbox.NewClient()
+	if err != nil {
+		return err
+	}
+
+	if cfg.Access == "rex" && strings.TrimSpace(cfg.TailscaleAuthKey) == "" && strings.TrimSpace(cfg.SystemNamespace) != "" {
+		hasOAuth, oauthErr := client.HasTailscaleOAuth(ctx, cfg.SystemNamespace)
+		if oauthErr != nil && !apierrors.IsForbidden(oauthErr) {
+			return fmt.Errorf("check tailscale OAuth credentials in %s: %w", cfg.SystemNamespace, oauthErr)
+		}
+		if oauthErr == nil && !hasOAuth {
+			return fmt.Errorf("tailscale credentials required for --access rex: run `ada login --tailscale` or pass --tailscale-authkey / TS_AUTHKEY")
+		}
+	}
+
 	initialSpinnerMsg := fmt.Sprintf("Starting cloud sandbox %s...", cfg.SandboxName)
 	if localWIP.needsSnapshot() {
 		if localWIP.Dirty {
@@ -220,18 +237,6 @@ func runUp(ctx context.Context, args []string) error {
 		}
 		cfg.WIPRef = wipRef
 		sp.Update(fmt.Sprintf("Starting cloud sandbox %s...", cfg.SandboxName))
-	}
-
-	client, err := sandbox.NewClient()
-	if err != nil {
-		return err
-	}
-
-	if cfg.Access == "rex" && strings.TrimSpace(cfg.TailscaleAuthKey) == "" {
-		hasOAuth, oauthErr := client.HasTailscaleOAuth(ctx, cfg.SystemNamespace)
-		if oauthErr == nil && !hasOAuth {
-			return fmt.Errorf("tailscale credentials required for --access rex: run `ada login --tailscale` or pass --tailscale-authkey / TS_AUTHKEY")
-		}
 	}
 
 	if err := client.EnsureGatewayRunning(ctx, cfg.SystemNamespace); err != nil {

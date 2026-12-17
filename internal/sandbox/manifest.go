@@ -156,6 +156,7 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 	}
 
 	containers := []corev1.Container{sandboxContainer}
+	var initContainers []corev1.Container
 	var volumes []corev1.Volume
 
 	if cfg.Access == "rex" {
@@ -163,7 +164,7 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 			Name:      rexServeVolumeName,
 			MountPath: rexServeMountPath,
 		})
-		containers = append(containers, buildTailscaleSidecar(cfg, sandboxName))
+		initContainers = append(initContainers, buildTailscaleSidecar(cfg, sandboxName))
 		volumes = append(volumes,
 			corev1.Volume{
 				Name:         rexServeVolumeName,
@@ -200,8 +201,9 @@ func buildSandbox(cfg Config, sandboxName string, expiresAt time.Time) *Sandbox 
 				Type: corev1.SeccompProfileTypeRuntimeDefault,
 			},
 		},
-		Containers: containers,
-		Volumes:    volumes,
+		InitContainers: initContainers,
+		Containers:     containers,
+		Volumes:        volumes,
 	}
 	if cfg.RuntimeClass != "" {
 		podSpec.RuntimeClassName = ptr.To(cfg.RuntimeClass)
@@ -316,12 +318,13 @@ func buildTailscaleSidecar(cfg Config, sandboxName string) corev1.Container {
 
 	sidecarResources := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse("100m"),
-		corev1.ResourceMemory: resource.MustParse("128Mi"),
+		corev1.ResourceMemory: resource.MustParse("256Mi"),
 	}
 
 	return corev1.Container{
-		Name:  TailscaleContainerName,
-		Image: image,
+		Name:          TailscaleContainerName,
+		Image:         image,
+		RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways),
 		Env: []corev1.EnvVar{
 			{
 				Name: "TS_AUTHKEY",
@@ -332,6 +335,7 @@ func buildTailscaleSidecar(cfg Config, sandboxName string) corev1.Container {
 					},
 				},
 			},
+			{Name: "TMPDIR", Value: tailscaleRunMountPath},
 			{Name: "TS_USERSPACE", Value: "true"},
 			{Name: "TS_KUBE_SECRET", Value: ""},
 			{Name: "TS_HOSTNAME", Value: sandboxName},

@@ -185,8 +185,11 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 	if !Spot(sb) {
 		t.Fatal("expected Spot(sb) to be true")
 	}
-	if len(podSpec.Containers) != 2 {
-		t.Fatalf("expected 2 containers (sandbox + tailscale sidecar), got %d", len(podSpec.Containers))
+	if len(podSpec.Containers) != 1 {
+		t.Fatalf("expected 1 regular container (sandbox), got %d", len(podSpec.Containers))
+	}
+	if len(podSpec.InitContainers) != 1 {
+		t.Fatalf("expected 1 native sidecar initContainer (tailscale), got %d", len(podSpec.InitContainers))
 	}
 	if NeedsTailscaleMint(sb) {
 		t.Fatal("expected TailscaleMintAnnotation to be unset when explicit TailscaleAuthKey is provided")
@@ -250,9 +253,15 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 		}
 	}
 
-	sidecar := podSpec.Containers[1]
+	sidecar := podSpec.InitContainers[0]
 	if sidecar.Name != TailscaleContainerName || sidecar.Image != defaultTailscaleImage {
 		t.Fatalf("unexpected tailscale sidecar: name=%q image=%q", sidecar.Name, sidecar.Image)
+	}
+	if sidecar.RestartPolicy == nil || *sidecar.RestartPolicy != corev1.ContainerRestartPolicyAlways {
+		t.Fatalf("expected native sidecar RestartPolicy=Always, got %v", sidecar.RestartPolicy)
+	}
+	if gotMem := sidecar.Resources.Limits[corev1.ResourceMemory]; !gotMem.Equal(resource.MustParse("256Mi")) {
+		t.Fatalf("sidecar memory limit: got %s, want 256Mi", gotMem.String())
 	}
 	if sidecar.SecurityContext == nil ||
 		sidecar.SecurityContext.ReadOnlyRootFilesystem == nil || !*sidecar.SecurityContext.ReadOnlyRootFilesystem ||
@@ -275,6 +284,7 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 		t.Fatalf("unexpected sidecar TS_AUTHKEY env: %+v", tsEnv)
 	}
 	for k, wantVal := range map[string]string{
+		"TMPDIR":                 tailscaleRunMountPath,
 		"TS_USERSPACE":           "true",
 		"TS_KUBE_SECRET":         "",
 		"TS_HOSTNAME":            sb.Name,
@@ -418,6 +428,7 @@ func TestCreateCleansUpSandboxOnTailscaleSecretError(t *testing.T) {
 	cfg := Defaults()
 	cfg.Repo = "leomcl/ada"
 	cfg.SandboxName = "ada-secret-fail"
+	cfg.Access = "rex"
 	cfg.TailscaleAuthKey = "tskey-1"
 
 	if _, err := client.Create(ctx, cfg); err == nil {
@@ -613,19 +624,42 @@ func TestCreateRexWithoutAuthKeyRequestsGatewayMint(t *testing.T) {
 	cfg.Repo = "leomcl/ada"
 	cfg.Access = "rex"
 	cfg.SandboxName = "ada-rex-mint"
+	cfg.TailscaleAuthKey = "   "
 
 	sb, err := client.Create(ctx, cfg)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	if !NeedsTailscaleMint(sb) {
-		t.Fatal("expected TailscaleMintAnnotation to be true when access=rex without TailscaleAuthKey")
+		t.Fatal("expected TailscaleMintAnnotation to be true when access=rex with blank TailscaleAuthKey")
 	}
-	if len(sb.Spec.PodTemplate.Spec.Containers) != 2 {
-		t.Fatalf("expected tailscale sidecar container, got %d containers", len(sb.Spec.PodTemplate.Spec.Containers))
+	if len(sb.Spec.PodTemplate.Spec.InitContainers) != 1 {
+		t.Fatalf("expected tailscale native sidecar initContainer, got %d", len(sb.Spec.PodTemplate.Spec.InitContainers))
 	}
 	if _, err := kubeClient.CoreV1().Secrets(DefaultWorkloadsNamespace).Get(ctx, TailscaleSecretName(sb.Name), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected CLI not to create tailscale secret when gateway mints it, got err=%v", err)
+	}
+}
+
+func TestCreateNonRexDoesNotCreateUnusedTailscaleSecret(t *testing.T) {
+	ctx := context.Background()
+	client, kubeClient, _ := newTestClient(t)
+
+	cfg := Defaults()
+	cfg.Repo = "leomcl/ada"
+	cfg.Access = "tty"
+	cfg.SandboxName = "ada-tty-with-ts-env"
+	cfg.TailscaleAuthKey = "tskey-should-not-create"
+
+	sb, err := client.Create(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if len(sb.Spec.PodTemplate.Spec.InitContainers) != 0 {
+		t.Fatalf("expected no tailscale sidecar for tty access, got %d", len(sb.Spec.PodTemplate.Spec.InitContainers))
+	}
+	if _, err := kubeClient.CoreV1().Secrets(DefaultWorkloadsNamespace).Get(ctx, TailscaleSecretName(sb.Name), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected no tailscale secret for non-rex sandbox, got err=%v", err)
 	}
 }
 

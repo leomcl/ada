@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,7 +74,7 @@ func TestAddAndRemoveRexHost(t *testing.T) {
 	tmpDir := t.TempDir()
 	logFile := filepath.Join(tmpDir, "rex.log")
 	fakeRex := filepath.Join(tmpDir, "rex")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + logFile + "\n"
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\n", logFile)
 	if err := os.WriteFile(fakeRex, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake rex: %v", err)
 	}

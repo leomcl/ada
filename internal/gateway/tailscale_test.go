@@ -16,6 +16,28 @@ import (
 	"github.com/leomcl/ada/internal/sandbox"
 )
 
+func TestTailscaleOAuthMinterValidation(t *testing.T) {
+	for _, badURL := range []string{"/relative", "ftp://api.tailscale.com", "https://"} {
+		if _, err := NewTailscaleOAuthMinter(TailscaleOAuthConfig{
+			APIBaseURL:   badURL,
+			ClientID:     "cid",
+			ClientSecret: "csec",
+		}); err == nil {
+			t.Fatalf("expected error for invalid APIBaseURL %q", badURL)
+		}
+	}
+
+	for _, badTag := range []string{"ada", "tag:"} {
+		if _, err := NewTailscaleOAuthMinter(TailscaleOAuthConfig{
+			ClientID:     "cid",
+			ClientSecret: "csec",
+			Tags:         []string{badTag},
+		}); err == nil {
+			t.Fatalf("expected error for invalid tag %q", badTag)
+		}
+	}
+}
+
 func TestTailscaleOAuthMinterCachesTokenAndRetries401(t *testing.T) {
 	var oauthCalls atomic.Int32
 	var keyCalls atomic.Int32
@@ -49,20 +71,7 @@ func TestTailscaleOAuthMinterCachesTokenAndRetries401(t *testing.T) {
 				http.Error(w, "missing auth", http.StatusUnauthorized)
 				return
 			}
-			var body struct {
-				Capabilities struct {
-					Devices struct {
-						Create struct {
-							Reusable      bool     `json:"reusable"`
-							Ephemeral     bool     `json:"ephemeral"`
-							Preauthorized bool     `json:"preauthorized"`
-							Tags          []string `json:"tags"`
-						} `json:"create"`
-					} `json:"devices"`
-				} `json:"capabilities"`
-				ExpirySeconds int    `json:"expirySeconds"`
-				Description   string `json:"description"`
-			}
+			var body tailscaleCreateKeyRequest
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -74,6 +83,10 @@ func TestTailscaleOAuthMinterCachesTokenAndRetries401(t *testing.T) {
 			}
 			if len(create.Tags) != 1 || create.Tags[0] != "tag:ada" {
 				http.Error(w, "unexpected tags", http.StatusBadRequest)
+				return
+			}
+			if body.ExpirySeconds != tailscaleAuthKeyExpirySeconds {
+				http.Error(w, "unexpected expirySeconds", http.StatusBadRequest)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -143,19 +156,54 @@ func (s *stubTailscaleMinter) MintAuthKey(_ context.Context, _ string) (string, 
 	return s.key, nil
 }
 
-func TestSandboxControllerMintsTailscaleSecretWhenAnnotated(t *testing.T) {
+func TestSandboxControllerMintsTailscaleSecretAndSkipsExpiredInvalidOrReady(t *testing.T) {
 	signingKey := []byte("ts-controller-signing-key")
-	shutdown := time.Now().UTC().Add(time.Hour)
+	fixedNow := time.Now().UTC().Truncate(time.Second)
+	futureShutdown := fixedNow.Add(time.Hour)
+	pastShutdown := fixedNow.Add(-time.Minute)
 
-	rexObj := newTestSandboxUnstructured(t, "sb-rex", "leomcl/ada", true, &shutdown)
-	anns := rexObj.GetAnnotations()
-	anns[sandbox.TailscaleMintAnnotation] = "true"
-	rexObj.SetAnnotations(anns)
+	setAnnotation := func(obj interface {
+		GetAnnotations() map[string]string
+		SetAnnotations(map[string]string)
+	}, k, v string) {
+		anns := obj.GetAnnotations()
+		if anns == nil {
+			anns = map[string]string{}
+		}
+		anns[k] = v
+		obj.SetAnnotations(anns)
+	}
 
-	ttyObj := newTestSandboxUnstructured(t, "sb-tty", "leomcl/ada", true, &shutdown)
+	rexObj := newTestSandboxUnstructured(t, "sb-rex", "leomcl/ada", true, &futureShutdown)
+	setAnnotation(rexObj, sandbox.TailscaleMintAnnotation, "true")
+
+	expiredObj := newTestSandboxUnstructured(t, "sb-expired", "leomcl/ada", true, &pastShutdown)
+	setAnnotation(expiredObj, sandbox.TailscaleMintAnnotation, "true")
+
+	invalidRepoObj := newTestSandboxUnstructured(t, "sb-invalid", "not-a-repo", true, &futureShutdown)
+	setAnnotation(invalidRepoObj, sandbox.TailscaleMintAnnotation, "true")
+
+	readyObj := newTestSandboxUnstructured(t, "sb-ready", "leomcl/ada", true, &futureShutdown)
+	setAnnotation(readyObj, sandbox.TailscaleMintAnnotation, "true")
+	readySB, err := sandbox.FromUnstructured(readyObj)
+	if err != nil {
+		t.Fatalf("FromUnstructured(sb-ready): %v", err)
+	}
+	readySB.Status.Conditions = []metav1.Condition{
+		{
+			Type:   string(sandbox.SandboxConditionReady),
+			Status: metav1.ConditionTrue,
+		},
+	}
+	readyObj, err = sandbox.ToUnstructured(readySB)
+	if err != nil {
+		t.Fatalf("ToUnstructured(sb-ready): %v", err)
+	}
+
+	ttyObj := newTestSandboxUnstructured(t, "sb-tty", "leomcl/ada", true, &futureShutdown)
 
 	kubeClient := kubefake.NewSimpleClientset()
-	dynamicClient := newFakeDynamicClient(t, rexObj, ttyObj)
+	dynamicClient := newFakeDynamicClient(t, rexObj, expiredObj, invalidRepoObj, readyObj, ttyObj)
 	minter := &stubTailscaleMinter{key: "tskey-auth-ephemeral-abc"}
 
 	startTestController(t, SandboxControllerConfig{
@@ -164,6 +212,7 @@ func TestSandboxControllerMintsTailscaleSecretWhenAnnotated(t *testing.T) {
 		Kube:            kubeClient,
 		Dynamic:         dynamicClient,
 		TailscaleMinter: minter,
+		Now:             func() time.Time { return fixedNow },
 	})
 
 	waitFor(t, 3*time.Second, "sb-rex tailscale secret", func() bool {
@@ -172,6 +221,10 @@ func TestSandboxControllerMintsTailscaleSecretWhenAnnotated(t *testing.T) {
 	})
 	waitFor(t, 3*time.Second, "sb-tty token secret", func() bool {
 		_, err := kubeClient.CoreV1().Secrets(DefaultWorkloadsNamespace).Get(context.Background(), sandbox.TokenSecretName("sb-tty"), metav1.GetOptions{})
+		return err == nil
+	})
+	waitFor(t, 3*time.Second, "sb-ready token secret", func() bool {
+		_, err := kubeClient.CoreV1().Secrets(DefaultWorkloadsNamespace).Get(context.Background(), sandbox.TokenSecretName("sb-ready"), metav1.GetOptions{})
 		return err == nil
 	})
 
@@ -186,8 +239,10 @@ func TestSandboxControllerMintsTailscaleSecretWhenAnnotated(t *testing.T) {
 		t.Fatalf("unexpected ownerReferences on tailscale secret: %+v", tsSecret.OwnerReferences)
 	}
 
-	if _, err := kubeClient.CoreV1().Secrets(DefaultWorkloadsNamespace).Get(context.Background(), sandbox.TailscaleSecretName("sb-tty"), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected no tailscale secret for tty sandbox, got err=%v", err)
+	for _, skippedName := range []string{"sb-tty", "sb-expired", "sb-invalid", "sb-ready"} {
+		if _, err := kubeClient.CoreV1().Secrets(DefaultWorkloadsNamespace).Get(context.Background(), sandbox.TailscaleSecretName(skippedName), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected no tailscale secret for %s, got err=%v", skippedName, err)
+		}
 	}
 	if got := minter.calls.Load(); got != 1 {
 		t.Fatalf("expected exactly 1 tailscale key mint call, got %d", got)

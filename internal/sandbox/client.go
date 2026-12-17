@@ -165,7 +165,7 @@ func (c *Client) Create(ctx context.Context, cfg Config) (*Sandbox, error) {
 		return nil, err
 	}
 
-	if cfg.TailscaleAuthKey != "" {
+	if cfg.Access == "rex" && cfg.TailscaleAuthKey != "" {
 		secretName := TailscaleSecretName(sandboxName)
 		secretObj := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
@@ -260,7 +260,7 @@ func (c *Client) List(ctx context.Context, namespace string) ([]Summary, error) 
 			Name:      sb.Name,
 			Namespace: sb.Namespace,
 			Repo:      Repo(sb),
-			Access:    sb.Annotations[accessAnnotation],
+			Access:    Access(sb),
 			Harness:   Harness(sb),
 			Spot:      Spot(sb),
 			Ready:     readyStatus,

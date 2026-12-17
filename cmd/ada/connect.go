@@ -58,10 +58,15 @@ func connectTTY(ctx context.Context, namespace, podName, harness string, command
 	return nil
 }
 
-const rexConnectTimeout = 45 * time.Second
+const (
+	rexConnectTimeout     = 45 * time.Second
+	rexHostCommandTimeout = 5 * time.Second
+)
 
 func addRexHost(ctx context.Context, rexBin, sandboxName string, stderr io.Writer) {
-	cmd := exec.CommandContext(ctx, rexBin, "--autostart=false", "hosts", "add", sandboxName, sandboxName, "--icon", "cloud")
+	cmdCtx, cancel := context.WithTimeout(ctx, rexHostCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, rexBin, "--autostart=false", "hosts", "add", sandboxName, sandboxName, "--icon", "cloud")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return
@@ -88,7 +93,9 @@ func removeRexHost(ctx context.Context, sandboxName string, stderr io.Writer) {
 }
 
 func removeRexHostWithBin(ctx context.Context, rexBin, sandboxName string, stderr io.Writer) {
-	cmd := exec.CommandContext(ctx, rexBin, "--autostart=false", "hosts", "remove", sandboxName)
+	cmdCtx, cancel := context.WithTimeout(ctx, rexHostCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, rexBin, "--autostart=false", "hosts", "remove", sandboxName)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return

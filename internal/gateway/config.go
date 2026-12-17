@@ -73,14 +73,12 @@ type ProviderEndpoint struct {
 }
 
 type Secrets struct {
-	SigningKey                []byte
-	GitHubPAT                 string
-	CLIProxyAPIKey            string
-	OpenAIAPIKey              string
-	AnthropicAPIKey           string
-	GoogleAPIKey              string
-	TailscaleOAuthClientID    string
-	TailscaleOAuthClientSecret string
+	SigningKey      []byte
+	GitHubPAT       string
+	CLIProxyAPIKey  string
+	OpenAIAPIKey    string
+	AnthropicAPIKey string
+	GoogleAPIKey    string
 }
 
 func DefaultSettings() Settings {
@@ -137,8 +135,6 @@ func (s Secrets) trimmed() Secrets {
 	s.OpenAIAPIKey = strings.TrimSpace(s.OpenAIAPIKey)
 	s.AnthropicAPIKey = strings.TrimSpace(s.AnthropicAPIKey)
 	s.GoogleAPIKey = strings.TrimSpace(s.GoogleAPIKey)
-	s.TailscaleOAuthClientID = strings.TrimSpace(s.TailscaleOAuthClientID)
-	s.TailscaleOAuthClientSecret = strings.TrimSpace(s.TailscaleOAuthClientSecret)
 	return s
 }
 

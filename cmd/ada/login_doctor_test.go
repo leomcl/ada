@@ -369,9 +369,20 @@ func TestDoctorHelmManagedControllerWarnsNotFails(t *testing.T) {
 func TestApplyTailscaleOAuthLoginAndDoctorStatus(t *testing.T) {
 	ctx := context.Background()
 
+	serveCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      install.TailscaleServeConfigMapName,
+			Namespace: install.DefaultWorkloadsNamespace,
+		},
+		Data: map[string]string{
+			"serve.json": "{}",
+		},
+	}
+
 	kube := fake.NewClientset(
 		readyControllerDeployment(),
 		isolationNetPol(),
+		serveCM,
 		gatewayDeployment(1, 1, "v0.2.0", false),
 		signingKeySecret(),
 		gatewaySecrets(map[string][]byte{
@@ -389,8 +400,8 @@ func TestApplyTailscaleOAuthLoginAndDoctorStatus(t *testing.T) {
 	if !strings.Contains(loginOut.String(), "triggered rollout restart") {
 		t.Fatalf("expected rollout restart when gateway is running:\n%s", loginOut.String())
 	}
-	if !strings.Contains(loginOut.String(), "tag:ada") {
-		t.Fatalf("expected tag:ada ACL hint in output:\n%s", loginOut.String())
+	if !strings.Contains(loginOut.String(), "tag:ada") || !strings.Contains(loginOut.String(), "Auth Keys") {
+		t.Fatalf("expected tag:ada ACL and OAuth scope hint in output:\n%s", loginOut.String())
 	}
 
 	sec, err := kube.CoreV1().Secrets(install.DefaultSystemNamespace).Get(ctx, install.GatewaySecretsName, metav1.GetOptions{})
@@ -415,6 +426,17 @@ func TestApplyTailscaleOAuthLoginAndDoctorStatus(t *testing.T) {
 	}
 	if !strings.Contains(docOut.String(), "tailscale=oauth") {
 		t.Fatalf("expected tailscale=oauth in doctor output:\n%s", docOut.String())
+	}
+
+	if err := kube.CoreV1().ConfigMaps(install.DefaultWorkloadsNamespace).Delete(ctx, install.TailscaleServeConfigMapName, metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete serve configmap: %v", err)
+	}
+	var missingOut bytes.Buffer
+	if err := reportDoctorResults(&missingOut, runner.run(ctx)); err == nil {
+		t.Fatalf("expected doctor failure when %s ConfigMap is missing:\n%s", install.TailscaleServeConfigMapName, missingOut.String())
+	}
+	if !strings.Contains(missingOut.String(), install.TailscaleServeConfigMapName) {
+		t.Fatalf("expected %s mention in doctor output:\n%s", install.TailscaleServeConfigMapName, missingOut.String())
 	}
 }
 

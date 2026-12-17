@@ -11,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -263,16 +264,9 @@ func (c *SandboxController) reconcileSandboxSecrets(ctx context.Context, name st
 		return fmt.Errorf("decode sandbox %s: %w", name, err)
 	}
 
-	if err := c.reconcileTokenSecret(ctx, sb); err != nil {
-		return err
-	}
-	return c.reconcileTailscaleSecret(ctx, sb)
-}
-
-func (c *SandboxController) reconcileTokenSecret(ctx context.Context, sb *sandbox.Sandbox) error {
 	repo := sandbox.Repo(sb)
 	if !sandbox.ValidRepo(repo) {
-		log.Printf("skip token mint for sandbox %s: invalid repo annotation %q", sb.Name, repo)
+		log.Printf("skip secret mint for sandbox %s: invalid repo annotation %q", sb.Name, repo)
 		return nil
 	}
 
@@ -285,6 +279,13 @@ func (c *SandboxController) reconcileTokenSecret(ctx context.Context, sb *sandbo
 		return nil
 	}
 
+	if err := c.reconcileTokenSecret(ctx, sb, repo, now, expiresAt); err != nil {
+		return err
+	}
+	return c.reconcileTailscaleSecret(ctx, sb)
+}
+
+func (c *SandboxController) reconcileTokenSecret(ctx context.Context, sb *sandbox.Sandbox, repo string, now, expiresAt time.Time) error {
 	mintedToken, err := token.MintSandboxToken(token.SandboxTokenClaims{
 		JTI:       sb.Name,
 		Repo:      repo,
@@ -317,6 +318,10 @@ func (c *SandboxController) reconcileTailscaleSecret(ctx context.Context, sb *sa
 		return nil
 	}
 	if c.hasMintedTailscale(sb.UID) {
+		return nil
+	}
+	if meta.IsStatusConditionTrue(sb.Status.Conditions, string(sandbox.SandboxConditionReady)) {
+		c.markMintedTailscale(sb.UID)
 		return nil
 	}
 

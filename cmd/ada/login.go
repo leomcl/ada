@@ -40,7 +40,8 @@ const (
 )
 
 const tailscaleACLHint = `
-Make sure MagicDNS and HTTPS certificates are enabled in Tailscale, and add a tag:ada ACL:
+Make sure your Tailscale OAuth client has Auth Keys write scope (Devices -> Core -> Write) for tag:ada,
+MagicDNS and HTTPS certificates are enabled, and your Tailscale ACL includes:
   "tagOwners": { "tag:ada": ["autogroup:admin"] },
   "acls": [
     { "action": "accept", "src": ["autogroup:member"], "dst": ["tag:ada:*"] }
@@ -121,11 +122,11 @@ func runLogin(ctx context.Context, args []string) error {
 }
 
 func runTailscaleOAuthLogin(ctx context.Context, systemNamespace, flagClientID, flagClientSecret string) error {
-	clientID, err := resolvePromptedValue("Tailscale OAuth client ID", "TS_OAUTH_CLIENT_ID", flagClientID, false, os.Stdin, os.Stderr)
+	clientID, err := resolveLoginValue("Tailscale OAuth client ID", "TS_OAUTH_CLIENT_ID", flagClientID, false, false, os.Stdin, os.Stderr)
 	if err != nil {
 		return err
 	}
-	clientSecret, err := resolvePromptedValue("Tailscale OAuth client secret", "TS_OAUTH_CLIENT_SECRET", flagClientSecret, true, os.Stdin, os.Stderr)
+	clientSecret, err := resolveLoginValue("Tailscale OAuth client secret", "TS_OAUTH_CLIENT_SECRET", flagClientSecret, true, false, os.Stdin, os.Stderr)
 	if err != nil {
 		return err
 	}
@@ -167,7 +168,7 @@ func applyTailscaleOAuthLogin(ctx context.Context, kube kubernetes.Interface, w 
 	return nil
 }
 
-func resolvePromptedValue(label, envVar, flagValue string, secret bool, stdin *os.File, stderr io.Writer) (string, error) {
+func resolveLoginValue(label, envVar, flagValue string, secret, allowNonTTYStdin bool, stdin *os.File, stderr io.Writer) (string, error) {
 	if val := strings.TrimSpace(flagValue); val != "" {
 		return val, nil
 	}
@@ -195,6 +196,16 @@ func resolvePromptedValue(label, envVar, flagValue string, secret bool, stdin *o
 			return val, nil
 		}
 		return "", fmt.Errorf("%s must not be empty", label)
+	}
+	if allowNonTTYStdin && stdin != nil {
+		line, err := bufio.NewReader(stdin).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", fmt.Errorf("read %s from stdin: %w", label, err)
+		}
+		if val := strings.TrimSpace(line); val != "" {
+			return val, nil
+		}
+		return "", fmt.Errorf("%s required: pass --value, set %s, or provide on stdin", label, envVar)
 	}
 	return "", fmt.Errorf("%s required: set %s or pass flag", label, envVar)
 }
@@ -318,37 +329,7 @@ func wakeGatewayDeployment(ctx context.Context, kube kubernetes.Interface, syste
 }
 
 func resolveAPIKeyValue(spec apiKeyProvider, flagValue string, stdin *os.File, stderr io.Writer) (string, error) {
-	if val := strings.TrimSpace(flagValue); val != "" {
-		return val, nil
-	}
-	if val := strings.TrimSpace(os.Getenv(spec.envVar)); val != "" {
-		return val, nil
-	}
-
-	if stdin != nil && term.IsTerminal(int(stdin.Fd())) {
-		fmt.Fprintf(stderr, "Enter %s API key: ", spec.name)
-		raw, err := term.ReadPassword(int(stdin.Fd()))
-		fmt.Fprintln(stderr)
-		if err != nil {
-			return "", fmt.Errorf("read %s API key: %w", spec.name, err)
-		}
-		if val := strings.TrimSpace(string(raw)); val != "" {
-			return val, nil
-		}
-		return "", fmt.Errorf("%s API key must not be empty", spec.name)
-	}
-
-	if stdin != nil {
-		line, err := bufio.NewReader(stdin).ReadString('\n')
-		if err != nil && err != io.EOF {
-			return "", fmt.Errorf("read %s API key from stdin: %w", spec.name, err)
-		}
-		if val := strings.TrimSpace(line); val != "" {
-			return val, nil
-		}
-	}
-
-	return "", fmt.Errorf("%s API key required: pass --value, set %s, or provide on stdin", spec.name, spec.envVar)
+	return resolveLoginValue(spec.name+" API key", spec.envVar, flagValue, true, true, stdin, stderr)
 }
 
 func runOAuthLogin(ctx context.Context, systemNamespace, providerName string, portForward bool) error {

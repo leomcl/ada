@@ -219,12 +219,12 @@ func PatchGatewaySecretKeys(ctx context.Context, kube kubernetes.Interface, syst
 }
 
 type cliProxyConfig struct {
-	Host             string                    `json:"host"`
-	Port             int                       `json:"port"`
-	AuthDir          string                    `json:"auth-dir"`
-	APIKeys          []string                  `json:"api-keys,omitempty"`
-	RemoteManagement cliProxyRemoteManagement  `json:"remote-management"`
-	OAuthModelAlias  map[string][]modelAlias   `json:"oauth-model-alias"`
+	Host             string                   `json:"host"`
+	Port             int                      `json:"port"`
+	AuthDir          string                   `json:"auth-dir"`
+	APIKeys          []string                 `json:"api-keys,omitempty"`
+	RemoteManagement cliProxyRemoteManagement `json:"remote-management"`
+	OAuthModelAlias  map[string][]modelAlias  `json:"oauth-model-alias"`
 }
 
 type cliProxyRemoteManagement struct {

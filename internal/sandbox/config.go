@@ -21,7 +21,7 @@ const (
 	DefaultTokenTTL               = 12 * time.Hour
 
 	defaultBaseImage        = "ghcr.io/leomcl/ada-base:latest"
-	defaultTailscaleImage   = "ghcr.io/tailscale/tailscale:stable"
+	defaultTailscaleImage   = "ghcr.io/tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45"
 	defaultGatewayURL       = "http://ada-gateway.ada-system.svc:8080"
 	defaultRuntimeClassName = "gvisor"
 	defaultAccessMode       = "tty"
@@ -75,6 +75,8 @@ func (c *Config) normalize() {
 	c.WIPRef = strings.TrimSpace(c.WIPRef)
 	c.GitAuthorName = strings.TrimSpace(c.GitAuthorName)
 	c.GitAuthorEmail = strings.TrimSpace(c.GitAuthorEmail)
+	c.TailscaleAuthKey = strings.TrimSpace(c.TailscaleAuthKey)
+	c.TailscaleImage = strings.TrimSpace(c.TailscaleImage)
 	c.GatewayURL = strings.TrimRight(c.GatewayURL, "/")
 	c.CPU = strings.TrimSpace(c.CPU)
 	c.Memory = strings.TrimSpace(c.Memory)

@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	tailscaleAuthKeyExpirySeconds = 1800
+	tailscaleAuthKeyExpirySeconds = 300
 	tailscaleTokenRefreshMargin   = time.Minute
 	tailscaleResponseLimitBytes   = 64 << 10
 )
@@ -47,6 +47,27 @@ type TailscaleOAuthMinter struct {
 	tokenExpiry time.Time
 }
 
+type tailscaleCreateKeyRequest struct {
+	Capabilities  tailscaleKeyCapabilities `json:"capabilities"`
+	ExpirySeconds int                      `json:"expirySeconds"`
+	Description   string                   `json:"description"`
+}
+
+type tailscaleKeyCapabilities struct {
+	Devices tailscaleDeviceCapabilities `json:"devices"`
+}
+
+type tailscaleDeviceCapabilities struct {
+	Create tailscaleDeviceCreateCapabilities `json:"create"`
+}
+
+type tailscaleDeviceCreateCapabilities struct {
+	Reusable      bool     `json:"reusable"`
+	Ephemeral     bool     `json:"ephemeral"`
+	Preauthorized bool     `json:"preauthorized"`
+	Tags          []string `json:"tags"`
+}
+
 func NewTailscaleOAuthMinter(cfg TailscaleOAuthConfig) (*TailscaleOAuthMinter, error) {
 	clientID := strings.TrimSpace(cfg.ClientID)
 	clientSecret := strings.TrimSpace(cfg.ClientSecret)
@@ -55,13 +76,19 @@ func NewTailscaleOAuthMinter(cfg TailscaleOAuthConfig) (*TailscaleOAuthMinter, e
 	}
 
 	apiBaseURL := strings.TrimRight(stringOrDefault(cfg.APIBaseURL, DefaultTailscaleAPIBaseURL), "/")
-	if _, err := url.ParseRequestURI(apiBaseURL); err != nil {
-		return nil, fmt.Errorf("invalid tailscale API base URL %q: %w", apiBaseURL, err)
+	parsedURL, err := url.Parse(apiBaseURL)
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+		return nil, fmt.Errorf("invalid tailscale API base URL %q: must be an http or https URL with a host", apiBaseURL)
 	}
 
 	tags := normalizeTailscaleTags(cfg.Tags)
 	if len(tags) == 0 {
 		tags = []string{DefaultTailscaleTag}
+	}
+	for _, tag := range tags {
+		if !strings.HasPrefix(tag, "tag:") || len(tag) == len("tag:") {
+			return nil, fmt.Errorf("invalid tailscale tag %q: must start with \"tag:\"", tag)
+		}
 	}
 
 	httpClient := cfg.HTTPClient
@@ -84,88 +111,76 @@ func NewTailscaleOAuthMinter(cfg TailscaleOAuthConfig) (*TailscaleOAuthMinter, e
 }
 
 func (m *TailscaleOAuthMinter) MintAuthKey(ctx context.Context, sandboxName string) (string, error) {
-	key, status, err := m.mintAuthKeyAttempt(ctx, sandboxName, false)
+	key, usedToken, status, err := m.mintAuthKeyAttempt(ctx, sandboxName, "")
 	if err != nil && status == http.StatusUnauthorized {
-		return m.mintAuthKeyOnce(ctx, sandboxName, true)
+		key, _, _, err = m.mintAuthKeyAttempt(ctx, sandboxName, usedToken)
 	}
 	return key, err
 }
 
-func (m *TailscaleOAuthMinter) mintAuthKeyOnce(ctx context.Context, sandboxName string, forceRefresh bool) (string, error) {
-	key, _, err := m.mintAuthKeyAttempt(ctx, sandboxName, forceRefresh)
-	return key, err
-}
-
-func (m *TailscaleOAuthMinter) mintAuthKeyAttempt(ctx context.Context, sandboxName string, forceRefresh bool) (string, int, error) {
-	accessToken, err := m.getAccessToken(ctx, forceRefresh)
+func (m *TailscaleOAuthMinter) mintAuthKeyAttempt(ctx context.Context, sandboxName, rejectedToken string) (string, string, int, error) {
+	accessToken, err := m.getAccessToken(ctx, rejectedToken)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 
-	payload := struct {
-		Capabilities struct {
-			Devices struct {
-				Create struct {
-					Reusable      bool     `json:"reusable"`
-					Ephemeral     bool     `json:"ephemeral"`
-					Preauthorized bool     `json:"preauthorized"`
-					Tags          []string `json:"tags"`
-				} `json:"create"`
-			} `json:"devices"`
-		} `json:"capabilities"`
-		ExpirySeconds int    `json:"expirySeconds"`
-		Description   string `json:"description"`
-	}{
+	payload := tailscaleCreateKeyRequest{
+		Capabilities: tailscaleKeyCapabilities{
+			Devices: tailscaleDeviceCapabilities{
+				Create: tailscaleDeviceCreateCapabilities{
+					Reusable:      false,
+					Ephemeral:     true,
+					Preauthorized: true,
+					Tags:          slices.Clone(m.tags),
+				},
+			},
+		},
 		ExpirySeconds: tailscaleAuthKeyExpirySeconds,
 		Description:   "ada sandbox " + sandboxName,
 	}
-	payload.Capabilities.Devices.Create.Reusable = false
-	payload.Capabilities.Devices.Create.Ephemeral = true
-	payload.Capabilities.Devices.Create.Preauthorized = true
-	payload.Capabilities.Devices.Create.Tags = slices.Clone(m.tags)
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return "", 0, fmt.Errorf("marshal tailscale key request: %w", err)
+		return "", accessToken, 0, fmt.Errorf("marshal tailscale key request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.apiBaseURL+"/api/v2/tailnet/-/keys", bytes.NewReader(bodyBytes))
 	if err != nil {
-		return "", 0, fmt.Errorf("build tailscale key request: %w", err)
+		return "", accessToken, 0, fmt.Errorf("build tailscale key request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return "", 0, fmt.Errorf("request tailscale auth key: %w", err)
+		return "", accessToken, 0, fmt.Errorf("request tailscale auth key: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, tailscaleResponseLimitBytes))
 	if err != nil {
-		return "", resp.StatusCode, fmt.Errorf("read tailscale key response: %w", err)
+		return "", accessToken, resp.StatusCode, fmt.Errorf("read tailscale key response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", resp.StatusCode, fmt.Errorf("tailscale create key returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return "", accessToken, resp.StatusCode, fmt.Errorf("tailscale create key returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 
 	var parsed struct {
 		Key string `json:"key"`
 	}
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return "", resp.StatusCode, fmt.Errorf("decode tailscale key response: %w", err)
+		return "", accessToken, resp.StatusCode, fmt.Errorf("decode tailscale key response: %w", err)
 	}
 	if strings.TrimSpace(parsed.Key) == "" {
-		return "", resp.StatusCode, errors.New("tailscale key response missing key")
+		return "", accessToken, resp.StatusCode, errors.New("tailscale key response missing key")
 	}
-	return parsed.Key, resp.StatusCode, nil
+	return parsed.Key, accessToken, resp.StatusCode, nil
 }
 
-func (m *TailscaleOAuthMinter) getAccessToken(ctx context.Context, forceRefresh bool) (string, error) {
+func (m *TailscaleOAuthMinter) getAccessToken(ctx context.Context, rejectedToken string) (string, error) {
 	now := m.now().UTC()
 	m.tokenMu.Lock()
-	if !forceRefresh && m.accessToken != "" && now.Add(tailscaleTokenRefreshMargin).Before(m.tokenExpiry) {
+	if m.accessToken != "" && m.accessToken != rejectedToken && now.Add(tailscaleTokenRefreshMargin).Before(m.tokenExpiry) {
 		tok := m.accessToken
 		m.tokenMu.Unlock()
 		return tok, nil
@@ -215,7 +230,7 @@ func (m *TailscaleOAuthMinter) getAccessToken(ctx context.Context, forceRefresh 
 
 	m.tokenMu.Lock()
 	m.accessToken = parsed.AccessToken
-	m.tokenExpiry = m.now().UTC().Add(ttl)
+	m.tokenExpiry = now.Add(ttl)
 	m.tokenMu.Unlock()
 	return parsed.AccessToken, nil
 }

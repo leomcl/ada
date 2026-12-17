@@ -52,30 +52,31 @@ func main() {
 	}
 
 	secrets := gateway.Secrets{
-		SigningKey:                 signingKey,
-		GitHubPAT:                  os.Getenv("GITHUB_PAT"),
-		CLIProxyAPIKey:             os.Getenv("CLIPROXY_API_KEY"),
-		OpenAIAPIKey:               os.Getenv("OPENAI_API_KEY"),
-		AnthropicAPIKey:            os.Getenv("ANTHROPIC_API_KEY"),
-		GoogleAPIKey:               os.Getenv("GEMINI_API_KEY"),
-		TailscaleOAuthClientID:     strings.TrimSpace(os.Getenv("TS_OAUTH_CLIENT_ID")),
-		TailscaleOAuthClientSecret: strings.TrimSpace(os.Getenv("TS_OAUTH_CLIENT_SECRET")),
+		SigningKey:      signingKey,
+		GitHubPAT:       os.Getenv("GITHUB_PAT"),
+		CLIProxyAPIKey:  os.Getenv("CLIPROXY_API_KEY"),
+		OpenAIAPIKey:    os.Getenv("OPENAI_API_KEY"),
+		AnthropicAPIKey: os.Getenv("ANTHROPIC_API_KEY"),
+		GoogleAPIKey:    os.Getenv("GEMINI_API_KEY"),
 	}
+
+	tsOAuthClientID := strings.TrimSpace(os.Getenv("TS_OAUTH_CLIENT_ID"))
+	tsOAuthClientSecret := strings.TrimSpace(os.Getenv("TS_OAUTH_CLIENT_SECRET"))
 
 	var tailscaleMinter gateway.TailscaleKeyMinter
 	switch {
-	case secrets.TailscaleOAuthClientID != "" && secrets.TailscaleOAuthClientSecret != "":
+	case tsOAuthClientID != "" && tsOAuthClientSecret != "":
 		minter, minterErr := gateway.NewTailscaleOAuthMinter(gateway.TailscaleOAuthConfig{
 			APIBaseURL:   settings.Tailscale.APIBaseURL,
-			ClientID:     secrets.TailscaleOAuthClientID,
-			ClientSecret: secrets.TailscaleOAuthClientSecret,
+			ClientID:     tsOAuthClientID,
+			ClientSecret: tsOAuthClientSecret,
 			Tags:         settings.Tailscale.Tags,
 		})
 		if minterErr != nil {
 			log.Fatalf("init tailscale OAuth minter: %v", minterErr)
 		}
 		tailscaleMinter = minter
-	case secrets.TailscaleOAuthClientID != "" || secrets.TailscaleOAuthClientSecret != "":
+	case tsOAuthClientID != "" || tsOAuthClientSecret != "":
 		log.Printf("warning: only one of TS_OAUTH_CLIENT_ID / TS_OAUTH_CLIENT_SECRET is set; tailscale auth key minting disabled")
 	}
 
