@@ -86,10 +86,13 @@ ttl: 6h
 		t.Fatalf("TailscaleAuthKey env default: got %q, want dummy-tailscale-env", cfg.TailscaleAuthKey)
 	}
 
-	if _, err := parseFlags(fs, []string{"--branch", "feat/new", "--no-wip", "--no-exit-prompt", "--access", "tty", "--harness", "", "--system-namespace", "", "--runtime-class", "", "--cpu", "1", "--memory", "2Gi", "--ephemeral-storage", "5Gi", "--spot=false", "--ttl", "2h", "--tailscale-authkey", "dummy-tailscale-flag"}, upUsage); err != nil {
+	if _, err := parseFlags(fs, []string{"--name", "ada-dev", "--branch", "feat/new", "--no-wip", "--no-exit-prompt", "--access", "tty", "--harness", "", "--system-namespace", "", "--runtime-class", "", "--cpu", "1", "--memory", "2Gi", "--ephemeral-storage", "5Gi", "--spot=false", "--ttl", "2h", "--tailscale-authkey", "dummy-tailscale-flag"}, upUsage); err != nil {
 		t.Fatalf("parseFlags: %v", err)
 	}
 
+	if cfg.SandboxName != "ada-dev" {
+		t.Fatalf("SandboxName override: got %q, want ada-dev", cfg.SandboxName)
+	}
 	if cfg.Branch != "feat/new" {
 		t.Fatalf("Branch override: got %q, want feat/new", cfg.Branch)
 	}

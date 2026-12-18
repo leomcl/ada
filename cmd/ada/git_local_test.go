@@ -167,7 +167,7 @@ func TestDetectWIPStatusAndNonDestructivePush(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pushWIPSnapshot(unpushed): %v", err)
 	}
-	if unpushedRef != "refs/heads/ada/wip-sb-unpushed" {
+	if !strings.HasPrefix(unpushedRef, "refs/heads/ada/wip-sb-unpushed-") || len(unpushedRef) != len("refs/heads/ada/wip-sb-unpushed-")+8 {
 		t.Fatalf("unpushedRef: got %q", unpushedRef)
 	}
 	localHEAD := strings.TrimSpace(runTestGit(t, workDir, "rev-parse", "HEAD"))
@@ -215,8 +215,23 @@ func TestDetectWIPStatusAndNonDestructivePush(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pushWIPSnapshot(dirty): %v", err)
 	}
-	if wipRef != "refs/heads/ada/wip-sb-dirty-1" {
+	if !strings.HasPrefix(wipRef, "refs/heads/ada/wip-sb-dirty-1-") || len(wipRef) != len("refs/heads/ada/wip-sb-dirty-1-")+8 {
 		t.Fatalf("wipRef: got %q", wipRef)
+	}
+
+	// Reusing the same sandbox name with a different dirty snapshot must push to a distinct WIP ref.
+	if err := os.WriteFile(filepath.Join(workDir, "untracked.txt"), []byte("second snapshot\n"), 0o644); err != nil {
+		t.Fatalf("update untracked.txt: %v", err)
+	}
+	wipRef2, err := pushWIPSnapshot(ctx, workDir, "sb-dirty-1", true)
+	if err != nil {
+		t.Fatalf("pushWIPSnapshot(reused sandbox name): %v", err)
+	}
+	if wipRef2 == wipRef || !strings.HasPrefix(wipRef2, "refs/heads/ada/wip-sb-dirty-1-") {
+		t.Fatalf("expected distinct WIP ref for reused sandbox name, got %q vs %q", wipRef2, wipRef)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "untracked.txt"), []byte("brand new\n"), 0o644); err != nil {
+		t.Fatalf("restore untracked.txt: %v", err)
 	}
 
 	// Verify local git state is completely untouched.

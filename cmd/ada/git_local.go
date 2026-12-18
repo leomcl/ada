@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -205,7 +207,11 @@ func detectWIPStatus(ctx context.Context, topLevel, branch string) (wipStatus, e
 }
 
 func pushWIPSnapshot(ctx context.Context, topLevel, sandboxName string, dirty bool) (string, error) {
-	wipRef := "refs/heads/ada/wip-" + sandboxName
+	var suffix [4]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", fmt.Errorf("generate WIP ref suffix: %w", err)
+	}
+	wipRef := "refs/heads/ada/wip-" + sandboxName + "-" + hex.EncodeToString(suffix[:])
 	commitRef := "HEAD"
 
 	if dirty {

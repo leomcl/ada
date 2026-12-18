@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -61,27 +62,101 @@ func connectTTY(ctx context.Context, namespace, podName, harness string, command
 const (
 	rexConnectTimeout     = 45 * time.Second
 	rexHostCommandTimeout = 5 * time.Second
+	rexServePort          = "7297"
+	macOSTailscaleAppBin  = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+	rexExitPromptScript   = `"$1"; printf '\nSession exited. Tear down cloud sandbox now? [Y/n]: '; if read -r ans; then case "$ans" in ""|[yY]|[yY][eE][sS]) ada-down && exit 0 ;; esac; fi; exec bash`
 )
 
-func addRexHost(ctx context.Context, rexBin, sandboxName string, stderr io.Writer) {
+func rexSessionCommand(harness string, noExitPrompt bool) []string {
+	if harness == "" {
+		return []string{"bash"}
+	}
+	if noExitPrompt {
+		return []string{harness}
+	}
+	return []string{"sh", "-c", rexExitPromptScript, "_", harness}
+}
+
+func findTailscaleBin() (string, bool) {
+	if path, err := exec.LookPath("tailscale"); err == nil {
+		return path, true
+	}
+	if runtime.GOOS == "darwin" {
+		if path, err := exec.LookPath(macOSTailscaleAppBin); err == nil {
+			return path, true
+		}
+	}
+	return "", false
+}
+
+func detectTailscaleMagicDNSSuffix(ctx context.Context) string {
+	bin, ok := findTailscaleBin()
+	if !ok {
+		return ""
+	}
+	return tailscaleMagicDNSSuffixWithBin(ctx, bin)
+}
+
+func trimMagicDNSSuffix(s string) string {
+	return strings.Trim(s, ". \t\r\n")
+}
+
+func tailscaleMagicDNSSuffixWithBin(ctx context.Context, tailscaleBin string) string {
 	cmdCtx, cancel := context.WithTimeout(ctx, rexHostCommandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(cmdCtx, rexBin, "--autostart=false", "hosts", "add", sandboxName, sandboxName, "--icon", "cloud")
+	out, err := exec.CommandContext(cmdCtx, tailscaleBin, "status", "--json").Output()
+	if err != nil {
+		return ""
+	}
+	var status struct {
+		MagicDNSSuffix string `json:"MagicDNSSuffix"`
+	}
+	if err := json.Unmarshal(out, &status); err != nil {
+		return ""
+	}
+	return trimMagicDNSSuffix(status.MagicDNSSuffix)
+}
+
+func rexHostEndpoint(sandboxName, magicDNSSuffix string) string {
+	host := sandboxName
+	if suffix := trimMagicDNSSuffix(magicDNSSuffix); suffix != "" {
+		host = sandboxName + "." + suffix
+	}
+	return "http://" + host + ":" + rexServePort
+}
+
+func warnRexCommand(stderr io.Writer, action, sandboxName string, out []byte, err error) {
+	if stderr == nil {
+		return
+	}
+	if msg := strings.TrimSpace(string(out)); msg != "" {
+		fmt.Fprintf(stderr, "warning: rex %s %s failed: %s\n", action, sandboxName, msg)
+		return
+	}
+	fmt.Fprintf(stderr, "warning: rex %s %s failed: %v\n", action, sandboxName, err)
+}
+
+func addRexHost(ctx context.Context, rexBin, sandboxName, endpoint string, stderr io.Writer) {
+	if endpoint == "" {
+		endpoint = rexHostEndpoint(sandboxName, "")
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, rexHostCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, rexBin, "--autostart=false", "hosts", "add", sandboxName, endpoint, "--icon", "cloud")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return
 	}
-	msg := strings.TrimSpace(string(out))
-	if strings.Contains(strings.ToLower(msg), "already") {
+	if strings.Contains(strings.ToLower(string(out)), "already") {
+		editCtx, editCancel := context.WithTimeout(ctx, rexHostCommandTimeout)
+		defer editCancel()
+		editOut, editErr := exec.CommandContext(editCtx, rexBin, "--autostart=false", "hosts", "edit", sandboxName, "--endpoint", endpoint, "--icon", "cloud").CombinedOutput()
+		if editErr != nil {
+			warnRexCommand(stderr, "hosts edit", sandboxName, editOut, editErr)
+		}
 		return
 	}
-	if stderr != nil {
-		if msg != "" {
-			fmt.Fprintf(stderr, "warning: rex hosts add %s failed: %s\n", sandboxName, msg)
-		} else {
-			fmt.Fprintf(stderr, "warning: rex hosts add %s failed: %v\n", sandboxName, err)
-		}
-	}
+	warnRexCommand(stderr, "hosts add", sandboxName, out, err)
 }
 
 func removeRexHost(ctx context.Context, sandboxName string, stderr io.Writer) {
@@ -100,28 +175,25 @@ func removeRexHostWithBin(ctx context.Context, rexBin, sandboxName string, stder
 	if err == nil {
 		return
 	}
-	msg := strings.TrimSpace(string(out))
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "not found") || strings.Contains(lower, "no such host") || strings.Contains(lower, "unknown host") {
+	lower := strings.ToLower(string(out))
+	if strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "no such host") ||
+		strings.Contains(lower, "unknown host") ||
+		strings.Contains(lower, "no host has that label") {
 		return
 	}
-	if stderr != nil {
-		if msg != "" {
-			fmt.Fprintf(stderr, "warning: rex hosts remove %s failed: %s\n", sandboxName, msg)
-		} else {
-			fmt.Fprintf(stderr, "warning: rex hosts remove %s failed: %v\n", sandboxName, err)
-		}
-	}
+	warnRexCommand(stderr, "hosts remove", sandboxName, out, err)
 }
 
-func connectRex(ctx context.Context, namespace, podName, sandboxName, harness string) error {
+func connectRex(ctx context.Context, namespace, podName, sandboxName, harness string, noExitPrompt bool) error {
 	rexBin, err := exec.LookPath("rex")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "rex not found in PATH; falling back to kubectl exec")
 		return connectTTY(ctx, namespace, podName, harness)
 	}
 
-	addRexHost(ctx, rexBin, sandboxName, os.Stderr)
+	endpoint := rexHostEndpoint(sandboxName, detectTailscaleMagicDNSSuffix(ctx))
+	addRexHost(ctx, rexBin, sandboxName, endpoint, os.Stderr)
 
 	var (
 		listOut []byte
@@ -147,7 +219,7 @@ func connectRex(ctx context.Context, namespace, podName, sandboxName, harness st
 
 	if rexSessionsEmpty(listOut) {
 		newArgs := []string{"--autostart=false", "-S", sandboxName, "new", "ada", "-c", "/workspace", "--"}
-		newArgs = append(newArgs, defaultShellCommand(harness)...)
+		newArgs = append(newArgs, rexSessionCommand(harness, noExitPrompt)...)
 		newCmd := exec.CommandContext(ctx, rexBin, newArgs...)
 		newCmd.Stdout = os.Stdout
 		newCmd.Stderr = os.Stderr
@@ -155,7 +227,8 @@ func connectRex(ctx context.Context, namespace, podName, sandboxName, harness st
 			return fmt.Errorf("create rex session on %s: %w", sandboxName, err)
 		}
 	}
-	fmt.Printf("rex ready on %s (run: rex -S %s ls)\n", sandboxName, sandboxName)
+
+	fmt.Printf("rex ready on %s (%s, run: rex -S %s ls)\n", sandboxName, endpoint, sandboxName)
 	return nil
 }
 

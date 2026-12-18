@@ -36,6 +36,7 @@ const (
 	tailscaleStateMountPath     = "/tmp/tailscale-state"
 	tailscaleRunVolumeName      = "tailscale-run"
 	tailscaleRunMountPath       = "/tmp/tailscale-run"
+	tailscaleSocketPath         = tailscaleRunMountPath + "/tailscaled.sock"
 	tailscaleServeVolumeName    = "tailscale-serve-config"
 	tailscaleServeMountPath     = "/etc/tailscale"
 	tailscaleHealthPort         = 9002
@@ -86,8 +87,8 @@ func GenerateName(repo string) (string, error) {
 	} else if prefix[0] < 'a' || prefix[0] > 'z' {
 		prefix = "s-" + prefix
 	}
-	if len(prefix) > 54 {
-		prefix = strings.TrimRight(prefix[:54], "-")
+	if len(prefix) > 44 {
+		prefix = strings.TrimRight(prefix[:44], "-")
 	}
 	var suffix [4]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -332,7 +333,7 @@ func buildTailscaleSidecar(cfg Config, sandboxName string) corev1.Container {
 			{Name: "TS_HOSTNAME", Value: sandboxName},
 			{Name: "TS_AUTH_ONCE", Value: "true"},
 			{Name: "TS_STATE_DIR", Value: tailscaleStateMountPath},
-			{Name: "TS_SOCKET", Value: tailscaleRunMountPath + "/tailscaled.sock"},
+			{Name: "TS_SOCKET", Value: tailscaleSocketPath},
 			{Name: "TS_SERVE_CONFIG", Value: tailscaleServeMountPath + "/serve.json"},
 			{Name: "TS_ENABLE_HEALTH_CHECK", Value: "true"},
 		},
@@ -350,6 +351,17 @@ func buildTailscaleSidecar(cfg Config, sandboxName string) corev1.Container {
 			},
 			InitialDelaySeconds: 2,
 			PeriodSeconds:       2,
+		},
+		Lifecycle: &corev1.Lifecycle{
+			PreStop: &corev1.LifecycleHandler{
+				Exec: &corev1.ExecAction{
+					Command: []string{
+						"tailscale",
+						"--socket=" + tailscaleSocketPath,
+						"logout",
+					},
+				},
+			},
 		},
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: ptr.To(false),

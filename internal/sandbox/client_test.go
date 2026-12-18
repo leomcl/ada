@@ -100,8 +100,11 @@ func TestGenerateName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateName(long): %v", err)
 	}
-	if len(longName) > 63 {
-		t.Fatalf("name exceeded 63 chars: len=%d (%q)", len(longName), longName)
+	if len(longName) > maxSandboxNameLength {
+		t.Fatalf("name exceeded %d chars: len=%d (%q)", maxSandboxNameLength, len(longName), longName)
+	}
+	if !ValidSandboxName(longName) {
+		t.Fatalf("generated name failed ValidSandboxName: %q", longName)
 	}
 	if strings.Contains(longName, "--") {
 		t.Fatalf("truncated name kept trailing dash before suffix: %q", longName)
@@ -301,6 +304,13 @@ func TestCreateSandboxAndTailscaleSecret(t *testing.T) {
 		if !ok || ev.Value != wantVal {
 			t.Fatalf("sidecar env %s: got %q (present=%v), want %q", k, ev.Value, ok, wantVal)
 		}
+	}
+	if sidecar.Lifecycle == nil || sidecar.Lifecycle.PreStop == nil || sidecar.Lifecycle.PreStop.Exec == nil {
+		t.Fatalf("expected PreStop exec hook on tailscale sidecar, got %+v", sidecar.Lifecycle)
+	}
+	wantPreStop := []string{"tailscale", "--socket=" + tailscaleRunMountPath + "/tailscaled.sock", "logout"}
+	if !reflect.DeepEqual(sidecar.Lifecycle.PreStop.Exec.Command, wantPreStop) {
+		t.Fatalf("sidecar PreStop command: got %v, want %v", sidecar.Lifecycle.PreStop.Exec.Command, wantPreStop)
 	}
 	if len(container.VolumeMounts) != 0 {
 		t.Fatalf("expected sandbox container to mount no Tailscale volumes, got %+v", container.VolumeMounts)
@@ -689,5 +699,77 @@ func TestHasTailscaleOAuth(t *testing.T) {
 	has, err = clientSet.HasTailscaleOAuth(ctx, DefaultSystemNamespace)
 	if err != nil || !has {
 		t.Fatalf("expected true, nil when both keys present; got has=%v err=%v", has, err)
+	}
+}
+
+func TestValidSandboxName(t *testing.T) {
+	valid := []string{"a", "dev", "ada-dev", "dev1", strings.Repeat("a", maxSandboxNameLength)}
+	for _, name := range valid {
+		if !ValidSandboxName(name) {
+			t.Errorf("expected %q to be valid", name)
+		}
+		cfg := Defaults()
+		cfg.Repo = "leomcl/ada"
+		cfg.SandboxName = " " + name + " "
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("expected Validate() to accept %q, got %v", name, err)
+		}
+	}
+
+	invalid := []string{"", "1dev", "-dev", "dev-", "Dev", "ada_dev", "ada.dev", strings.Repeat("a", maxSandboxNameLength+1)}
+	for _, name := range invalid {
+		if ValidSandboxName(name) {
+			t.Errorf("expected %q to be invalid", name)
+		}
+		if name == "" {
+			continue
+		}
+		cfg := Defaults()
+		cfg.Repo = "leomcl/ada"
+		cfg.SandboxName = name
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("expected Validate() to reject %q", name)
+		}
+	}
+}
+
+func TestCreateDistinguishesSandboxVsSecretAlreadyExists(t *testing.T) {
+	ctx := context.Background()
+
+	client, kubeClient, _ := newTestClient(t)
+	cfg := Defaults()
+	cfg.Repo = "leomcl/ada"
+	cfg.Access = "tty"
+	cfg.SandboxName = "ada-dup"
+
+	if _, err := client.Create(ctx, cfg); err != nil {
+		t.Fatalf("initial Create: %v", err)
+	}
+	_, err := client.Create(ctx, cfg)
+	if !errors.Is(err, ErrSandboxAlreadyExists) {
+		t.Fatalf("duplicate sandbox error: got %v, want ErrSandboxAlreadyExists", err)
+	}
+
+	staleSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      TailscaleSecretName("ada-stale-sec"),
+			Namespace: DefaultWorkloadsNamespace,
+		},
+	}
+	if _, err := kubeClient.CoreV1().Secrets(DefaultWorkloadsNamespace).Create(ctx, staleSecret, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create stale secret: %v", err)
+	}
+	rexCfg := Defaults()
+	rexCfg.Repo = "leomcl/ada"
+	rexCfg.Access = "rex"
+	rexCfg.SandboxName = "ada-stale-sec"
+	rexCfg.TailscaleAuthKey = "dummy-tailscale-key"
+
+	_, err = client.Create(ctx, rexCfg)
+	if err == nil || !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("expected AlreadyExists from stale tailscale secret, got %v", err)
+	}
+	if errors.Is(err, ErrSandboxAlreadyExists) {
+		t.Fatalf("stale tailscale secret error must not match ErrSandboxAlreadyExists: %v", err)
 	}
 }

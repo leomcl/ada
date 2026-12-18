@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,6 +26,8 @@ import (
 )
 
 const readyPollInterval = time.Second
+
+var ErrSandboxAlreadyExists = errors.New("sandbox already exists")
 
 var terminalReadyReasons = map[string]bool{
 	SandboxReasonPodFailed:            true,
@@ -157,6 +160,9 @@ func (c *Client) Create(ctx context.Context, cfg Config) (*Sandbox, error) {
 
 	createdUnstructured, err := c.dynamic.Resource(SandboxGVR).Namespace(cfg.Namespace).Create(ctx, unstructuredSandbox, metav1.CreateOptions{})
 	if err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil, fmt.Errorf("%w %s/%s: %w", ErrSandboxAlreadyExists, cfg.Namespace, sandboxName, err)
+		}
 		return nil, fmt.Errorf("create sandbox %s/%s: %w", cfg.Namespace, sandboxName, err)
 	}
 
