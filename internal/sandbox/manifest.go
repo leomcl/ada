@@ -86,8 +86,8 @@ func GenerateName(repo string) (string, error) {
 	} else if prefix[0] < 'a' || prefix[0] > 'z' {
 		prefix = "s-" + prefix
 	}
-	if len(prefix) > 54 {
-		prefix = strings.TrimRight(prefix[:54], "-")
+	if len(prefix) > 44 {
+		prefix = strings.TrimRight(prefix[:44], "-")
 	}
 	var suffix [4]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -350,6 +350,17 @@ func buildTailscaleSidecar(cfg Config, sandboxName string) corev1.Container {
 			},
 			InitialDelaySeconds: 2,
 			PeriodSeconds:       2,
+		},
+		Lifecycle: &corev1.Lifecycle{
+			PreStop: &corev1.LifecycleHandler{
+				Exec: &corev1.ExecAction{
+					Command: []string{
+						"tailscale",
+						"--socket=" + tailscaleRunMountPath + "/tailscaled.sock",
+						"logout",
+					},
+				},
+			},
 		},
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: ptr.To(false),

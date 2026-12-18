@@ -28,6 +28,7 @@ const (
 	defaultCPU              = "2"
 	defaultMemory           = "4Gi"
 	defaultEphemeralStorage = "9Gi"
+	maxSandboxNameLength    = 53
 )
 
 type Config struct {
@@ -75,6 +76,7 @@ func (c *Config) normalize() {
 	c.WIPRef = strings.TrimSpace(c.WIPRef)
 	c.GitAuthorName = strings.TrimSpace(c.GitAuthorName)
 	c.GitAuthorEmail = strings.TrimSpace(c.GitAuthorEmail)
+	c.SandboxName = strings.TrimSpace(c.SandboxName)
 	c.TailscaleAuthKey = strings.TrimSpace(c.TailscaleAuthKey)
 	c.TailscaleImage = strings.TrimSpace(c.TailscaleImage)
 	c.GatewayURL = strings.TrimRight(c.GatewayURL, "/")
@@ -94,6 +96,9 @@ func (c Config) validate() error {
 	}
 	if c.Branch != "" && strings.IndexFunc(c.Branch, unicode.IsSpace) >= 0 {
 		return fmt.Errorf("invalid branch %q (must not contain whitespace)", c.Branch)
+	}
+	if c.SandboxName != "" && !ValidSandboxName(c.SandboxName) {
+		return fmt.Errorf("invalid sandbox name %q (expected 1-53 lowercase alphanumeric or '-', starting with a letter and ending with alphanumeric)", c.SandboxName)
 	}
 	if !validAccessMode(c.Access) {
 		return fmt.Errorf("invalid access mode %q (expected rex, tty, or headless)", c.Access)
@@ -128,6 +133,26 @@ func validateQuantity(name, raw string) error {
 		return fmt.Errorf("invalid %s %q (must be positive)", name, raw)
 	}
 	return nil
+}
+
+func ValidSandboxName(name string) bool {
+	if len(name) == 0 || len(name) > maxSandboxNameLength {
+		return false
+	}
+	if name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	last := name[len(name)-1]
+	if !((last >= 'a' && last <= 'z') || (last >= '0' && last <= '9')) {
+		return false
+	}
+	for i := 1; i < len(name)-1; i++ {
+		ch := name[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func ValidRepo(repo string) bool {

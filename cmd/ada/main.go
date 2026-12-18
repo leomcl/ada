@@ -21,7 +21,7 @@ import (
 
 const (
 	tokenUsage = "usage: ada token <owner/repo> [--ttl 12h] [--jti <sandbox-name>]  (key from ADA_SIGNING_KEY)"
-	upUsage    = "usage: ada up [owner/repo] [--branch <branch>] [--no-wip] [--no-exit-prompt] [--access rex|tty|headless] [--harness opencode|claude|agy|\"\"] [--image <image>] [--namespace <ns>] [--system-namespace <ns>] [--gateway <url>] [--runtime-class <name>] [--cpu 2] [--memory 4Gi] [--ephemeral-storage 9Gi] [--spot] [--ttl 12h] [--tailscale-authkey <key>] [--wait=true] [--no-connect]"
+	upUsage    = "usage: ada up [owner/repo] [--name <name>] [--branch <branch>] [--no-wip] [--no-exit-prompt] [--access rex|tty|headless] [--harness opencode|claude|agy|\"\"] [--image <image>] [--namespace <ns>] [--system-namespace <ns>] [--gateway <url>] [--runtime-class <name>] [--cpu 2] [--memory 4Gi] [--ephemeral-storage 9Gi] [--spot] [--ttl 12h] [--tailscale-authkey <key>] [--wait=true] [--no-connect]"
 	lsUsage    = "usage: ada ls [--namespace <ns>]"
 	downUsage  = "usage: ada down <name> [--namespace <ns>]"
 	sshUsage   = "usage: ada ssh <name> [--namespace <ns>] [-- command...]  (runs kubectl exec)"
@@ -107,6 +107,7 @@ type upOptions struct {
 func newUpFlags(cfg *sandbox.Config) (*flag.FlagSet, *upOptions) {
 	opts := &upOptions{}
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
+	fs.StringVar(&cfg.SandboxName, "name", cfg.SandboxName, "sandbox name (default: generated)")
 	fs.StringVar(&cfg.Branch, "branch", cfg.Branch, "git branch to check out in sandbox")
 	fs.StringVar(&cfg.Access, "access", cfg.Access, "access mode: rex, tty, or headless")
 	fs.StringVar(&cfg.Harness, "harness", cfg.Harness, "coding harness: opencode, claude, agy, or empty")
@@ -178,6 +179,7 @@ func runUp(ctx context.Context, args []string) error {
 		}
 	}
 
+	cfg.SandboxName = strings.TrimSpace(cfg.SandboxName)
 	if cfg.SandboxName == "" {
 		cfg.SandboxName, err = sandbox.GenerateName(cfg.Repo)
 		if err != nil {
@@ -245,6 +247,9 @@ func runUp(ctx context.Context, args []string) error {
 
 	sb, err := client.Create(ctx, cfg)
 	if err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("sandbox %q already exists in %s (run: ada rex %s, ada ssh %s, or ada down %s)", cfg.SandboxName, cfg.Namespace, cfg.SandboxName, cfg.SandboxName, cfg.SandboxName)
+		}
 		return err
 	}
 	sandboxCreated = true
