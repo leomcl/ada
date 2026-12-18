@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -131,6 +132,7 @@ fi
 	wantLines := []string{
 		"--autostart=false hosts add ada-empty-ep http://ada-empty-ep:7297 --icon cloud",
 		"--autostart=false hosts add ada-existing http://ada-existing:7297 --icon cloud",
+		"--autostart=false hosts edit ada-existing --endpoint http://ada-existing:7297 --icon cloud",
 		"--autostart=false hosts add ada-existing http://ada-existing.tail1234.ts.net:7297 --icon cloud",
 		"--autostart=false hosts edit ada-existing --endpoint http://ada-existing.tail1234.ts.net:7297 --icon cloud",
 	}
@@ -211,16 +213,68 @@ func TestTailscaleMagicDNSSuffixAndEndpoint(t *testing.T) {
 }
 
 func TestRexSessionCommand(t *testing.T) {
-	bashCmd := rexSessionCommand("")
+	bashCmd := rexSessionCommand("", false)
 	if len(bashCmd) != 1 || bashCmd[0] != "bash" {
 		t.Fatalf("empty harness command: got %v, want [bash]", bashCmd)
 	}
 
-	agyCmd := rexSessionCommand("agy")
+	noPromptCmd := rexSessionCommand("agy", true)
+	if len(noPromptCmd) != 1 || noPromptCmd[0] != "agy" {
+		t.Fatalf("no-exit-prompt command: got %v, want [agy]", noPromptCmd)
+	}
+
+	agyCmd := rexSessionCommand("agy", false)
 	if len(agyCmd) != 5 || agyCmd[0] != "sh" || agyCmd[1] != "-c" || agyCmd[3] != "_" || agyCmd[4] != "agy" {
 		t.Fatalf("agy session command: got %v", agyCmd)
 	}
-	if !strings.Contains(agyCmd[2], "ada-down") || !strings.Contains(agyCmd[2], "exec bash") {
-		t.Fatalf("expected exit prompt script with ada-down and bash fallback, got %q", agyCmd[2])
+
+	binDir := t.TempDir()
+	logFile := filepath.Join(binDir, "calls.log")
+	writeStub := func(name string) {
+		script := fmt.Sprintf("#!/bin/sh\necho %s >> %q\n", name, logFile)
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755); err != nil {
+			t.Fatalf("write stub %s: %v", name, err)
+		}
+	}
+	writeStub("agy")
+	writeStub("ada-down")
+	writeStub("bash")
+
+	cases := []struct {
+		name      string
+		input     string
+		wantCalls []string
+	}{
+		{name: "enter", input: "\n", wantCalls: []string{"agy", "ada-down"}},
+		{name: "y", input: "y\n", wantCalls: []string{"agy", "ada-down"}},
+		{name: "Yes", input: "Yes\n", wantCalls: []string{"agy", "ada-down"}},
+		{name: "padded-y", input: " y \n", wantCalls: []string{"agy", "ada-down"}},
+		{name: "n", input: "n\n", wantCalls: []string{"agy", "bash"}},
+		{name: "eof", input: "", wantCalls: []string{"agy", "bash"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(logFile)
+			cmd := exec.Command(agyCmd[0], agyCmd[1:]...)
+			cmd.Env = []string{"PATH=" + binDir + ":/usr/bin:/bin"}
+			cmd.Stdin = strings.NewReader(tc.input)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("run rexExitPromptScript (%s): %v\n%s", tc.name, err, string(out))
+			}
+			raw, err := os.ReadFile(logFile)
+			if err != nil {
+				t.Fatalf("read calls.log: %v", err)
+			}
+			gotCalls := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			if len(gotCalls) != len(tc.wantCalls) {
+				t.Fatalf("calls: got %v, want %v", gotCalls, tc.wantCalls)
+			}
+			for i := range tc.wantCalls {
+				if gotCalls[i] != tc.wantCalls[i] {
+					t.Fatalf("call[%d]: got %q, want %q", i, gotCalls[i], tc.wantCalls[i])
+				}
+			}
+		})
 	}
 }

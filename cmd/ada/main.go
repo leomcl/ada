@@ -180,7 +180,8 @@ func runUp(ctx context.Context, args []string) error {
 	}
 
 	cfg.SandboxName = strings.TrimSpace(cfg.SandboxName)
-	if cfg.SandboxName == "" {
+	explicitSandboxName := cfg.SandboxName != ""
+	if !explicitSandboxName {
 		cfg.SandboxName, err = sandbox.GenerateName(cfg.Repo)
 		if err != nil {
 			return err
@@ -194,6 +195,16 @@ func runUp(ctx context.Context, args []string) error {
 	client, err := sandbox.NewClient()
 	if err != nil {
 		return err
+	}
+
+	if explicitSandboxName {
+		_, getErr := client.Get(ctx, cfg.Namespace, cfg.SandboxName)
+		if getErr == nil {
+			return sandboxAlreadyExistsError(cfg.Namespace, cfg.SandboxName)
+		}
+		if !apierrors.IsNotFound(getErr) {
+			return fmt.Errorf("check existing sandbox %s/%s: %w", cfg.Namespace, cfg.SandboxName, getErr)
+		}
 	}
 
 	if cfg.Access == "rex" && strings.TrimSpace(cfg.TailscaleAuthKey) == "" && strings.TrimSpace(cfg.SystemNamespace) != "" {
@@ -247,8 +258,8 @@ func runUp(ctx context.Context, args []string) error {
 
 	sb, err := client.Create(ctx, cfg)
 	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("sandbox %q already exists in %s (run: ada rex %s, ada ssh %s, or ada down %s)", cfg.SandboxName, cfg.Namespace, cfg.SandboxName, cfg.SandboxName, cfg.SandboxName)
+		if errors.Is(err, sandbox.ErrSandboxAlreadyExists) {
+			return sandboxAlreadyExistsError(cfg.Namespace, cfg.SandboxName)
 		}
 		return err
 	}
@@ -282,7 +293,7 @@ func runUp(ctx context.Context, args []string) error {
 		}
 		return connectErr
 	case "rex":
-		return connectRex(ctx, readySandbox.Namespace, sandbox.PodName(readySandbox), readySandbox.Name, cfg.Harness)
+		return connectRex(ctx, readySandbox.Namespace, sandbox.PodName(readySandbox), readySandbox.Name, cfg.Harness, opts.NoExitPrompt)
 	default:
 		fmt.Printf("sandbox %s is ready in %s (repo=%s access=%s)\n", readySandbox.Name, readySandbox.Namespace, sandbox.Repo(readySandbox), cfg.Access)
 		return nil
@@ -392,7 +403,11 @@ func runRex(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return connectRex(ctx, sb.Namespace, sandbox.PodName(sb), sb.Name, sandbox.Harness(sb))
+	return connectRex(ctx, sb.Namespace, sandbox.PodName(sb), sb.Name, sandbox.Harness(sb), false)
+}
+
+func sandboxAlreadyExistsError(namespace, sandboxName string) error {
+	return fmt.Errorf("sandbox %q already exists in %s (run: ada rex %s, ada ssh %s, or ada down %s)", sandboxName, namespace, sandboxName, sandboxName, sandboxName)
 }
 
 func runToken(args []string) error {

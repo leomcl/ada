@@ -732,3 +732,44 @@ func TestValidSandboxName(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateDistinguishesSandboxVsSecretAlreadyExists(t *testing.T) {
+	ctx := context.Background()
+
+	client, kubeClient, _ := newTestClient(t)
+	cfg := Defaults()
+	cfg.Repo = "leomcl/ada"
+	cfg.Access = "tty"
+	cfg.SandboxName = "ada-dup"
+
+	if _, err := client.Create(ctx, cfg); err != nil {
+		t.Fatalf("initial Create: %v", err)
+	}
+	_, err := client.Create(ctx, cfg)
+	if !errors.Is(err, ErrSandboxAlreadyExists) {
+		t.Fatalf("duplicate sandbox error: got %v, want ErrSandboxAlreadyExists", err)
+	}
+
+	staleSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      TailscaleSecretName("ada-stale-sec"),
+			Namespace: DefaultWorkloadsNamespace,
+		},
+	}
+	if _, err := kubeClient.CoreV1().Secrets(DefaultWorkloadsNamespace).Create(ctx, staleSecret, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create stale secret: %v", err)
+	}
+	rexCfg := Defaults()
+	rexCfg.Repo = "leomcl/ada"
+	rexCfg.Access = "rex"
+	rexCfg.SandboxName = "ada-stale-sec"
+	rexCfg.TailscaleAuthKey = "dummy-tailscale-key"
+
+	_, err = client.Create(ctx, rexCfg)
+	if err == nil || !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("expected AlreadyExists from stale tailscale secret, got %v", err)
+	}
+	if errors.Is(err, ErrSandboxAlreadyExists) {
+		t.Fatalf("stale tailscale secret error must not match ErrSandboxAlreadyExists: %v", err)
+	}
+}

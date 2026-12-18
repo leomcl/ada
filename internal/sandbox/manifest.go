@@ -36,6 +36,7 @@ const (
 	tailscaleStateMountPath     = "/tmp/tailscale-state"
 	tailscaleRunVolumeName      = "tailscale-run"
 	tailscaleRunMountPath       = "/tmp/tailscale-run"
+	tailscaleSocketPath         = tailscaleRunMountPath + "/tailscaled.sock"
 	tailscaleServeVolumeName    = "tailscale-serve-config"
 	tailscaleServeMountPath     = "/etc/tailscale"
 	tailscaleHealthPort         = 9002
@@ -332,7 +333,7 @@ func buildTailscaleSidecar(cfg Config, sandboxName string) corev1.Container {
 			{Name: "TS_HOSTNAME", Value: sandboxName},
 			{Name: "TS_AUTH_ONCE", Value: "true"},
 			{Name: "TS_STATE_DIR", Value: tailscaleStateMountPath},
-			{Name: "TS_SOCKET", Value: tailscaleRunMountPath + "/tailscaled.sock"},
+			{Name: "TS_SOCKET", Value: tailscaleSocketPath},
 			{Name: "TS_SERVE_CONFIG", Value: tailscaleServeMountPath + "/serve.json"},
 			{Name: "TS_ENABLE_HEALTH_CHECK", Value: "true"},
 		},
@@ -356,7 +357,7 @@ func buildTailscaleSidecar(cfg Config, sandboxName string) corev1.Container {
 				Exec: &corev1.ExecAction{
 					Command: []string{
 						"tailscale",
-						"--socket=" + tailscaleRunMountPath + "/tailscaled.sock",
+						"--socket=" + tailscaleSocketPath,
 						"logout",
 					},
 				},
