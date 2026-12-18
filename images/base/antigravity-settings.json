@@ -1,1 +1,9 @@
-{"modelProvider":"gemini"}
+{
+  "modelProvider": "gemini",
+  "colorScheme": "terminal",
+  "trustedWorkspaces": [
+    "/workspace"
+  ],
+  "toolPermission": "always-proceed",
+  "showFeedbackSurvey": false
+}
